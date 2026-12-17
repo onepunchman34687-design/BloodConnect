@@ -15,13 +15,31 @@ from ..common.errors import ApiError
 from ..common.geo import round_coordinates
 from ..extensions import db
 from ..common.geo import haversine_km
-from ..models import ConsentRecord, DonationRecord, DonationVisit, DonorProfile, Hospital, Role, User, UserStatus
+from ..models import (
+    BloodRequest,
+    CampRegistration,
+    ConsentRecord,
+    DonationOutcome,
+    DonationRecord,
+    DonationVisit,
+    DonorProfile,
+    DonorResponse,
+    Hospital,
+    Notification,
+    NotificationDelivery,
+    NotificationSubscription,
+    Role,
+    User,
+    UserStatus,
+)
 from ..models.enums import (
     OPEN_VISIT_STATUSES,
     BloodGroup,
     ConsentStatus,
+    DeliveryStatus,
     DonationSource,
     HospitalStatus,
+    ResponseState,
     VisitStatus,
 )
 
@@ -253,42 +271,175 @@ def set_alerts(profile: DonorProfile, enabled: bool) -> DonorProfile:
 
 
 def delete_account(user: User, profile: DonorProfile, password: str) -> None:
-    """Anonymise the donor and stop every alert.
+    """Delete a donor account and keep only pseudonymous operational history.
 
-    Operational history stays for audit, without the personal details. Contact
-    access and request rows keep working because the profile row remains.
+    Removed: direct identifiers, free-text notes, consent history, push
+    subscriptions, camp registrations, self-reported donation records and the
+    user's own inbox. Stopped: sessions, pending deliveries, open visits and
+    open acceptances/alerts. Retained: the pseudonymous profile row (needed by
+    audit/history foreign keys), verified donation records, request/match/
+    response/outcome/contact-access history and audit logs.
     """
     if not user.check_password(password):
         raise ApiError("Password is incorrect.", 401, "invalid_credentials")
 
     from ..auth.service import mark_account_deleted
+    from ..donor.responses import _resume_waves_if_possible
+    from ..integrations import smartqueue
+    from ..notifications.service import notify_user
+    from ..requests.transitions import refresh_status_from_responses
 
+    moment = clock_now()
+    original_name = profile.full_name
+
+    # Stop every pending external/in-app delivery for this donor.
+    db.session.execute(
+        sa.update(NotificationDelivery)
+        .where(
+            NotificationDelivery.donor_id == profile.id,
+            NotificationDelivery.status.in_(
+                [DeliveryStatus.PENDING, DeliveryStatus.PROCESSING]
+            ),
+        )
+        .values(status=DeliveryStatus.EXPIRED)
+    )
+
+    # Remove device push subscriptions and the donor's own inbox.
+    db.session.execute(
+        sa.delete(NotificationSubscription).where(
+            NotificationSubscription.donor_id == profile.id
+        )
+    )
+    db.session.execute(
+        sa.delete(Notification).where(Notification.user_id == user.id)
+    )
+
+    # Redact the donor's name from notifications already sent to other users.
+    if original_name and original_name != "Deleted donor":
+        rows = db.session.scalars(
+            sa.select(Notification).where(
+                sa.or_(
+                    Notification.title.contains(original_name),
+                    Notification.body.contains(original_name),
+                )
+            )
+        ).all()
+        for row in rows:
+            row.title = row.title.replace(original_name, "A donor")
+            row.body = row.body.replace(original_name, "Deleted donor")
+
+    # Consent history is not needed after deletion; the profile records status.
+    db.session.execute(
+        sa.delete(ConsentRecord).where(ConsentRecord.donor_id == profile.id)
+    )
+
+    # Remove self-reported donation records; keep hospital-verified records
+    # without free-text notes.
+    db.session.execute(
+        sa.delete(DonationRecord).where(
+            DonationRecord.donor_id == profile.id,
+            DonationRecord.verified.is_(False),
+        )
+    )
+    db.session.execute(
+        sa.update(DonationRecord)
+        .where(DonationRecord.donor_id == profile.id)
+        .values(notes=None)
+    )
+
+    # Cancel open visits, close their queue token, and clear free text/external
+    # identifiers from all visit rows.
+    visits = db.session.scalars(
+        sa.select(DonationVisit).where(DonationVisit.donor_id == profile.id)
+    ).all()
+    for visit in visits:
+        if visit.status in OPEN_VISIT_STATUSES:
+            visit.status = VisitStatus.CANCELLED
+            visit.cancelled_at = moment
+            if visit.queue_token:
+                smartqueue.close_visit_token(visit, "skipped")
+        visit.notes = None
+        visit.queue_token = None
+
+    # Camp registrations are not needed for audited care history.
+    db.session.execute(
+        sa.delete(CampRegistration).where(CampRegistration.donor_id == profile.id)
+    )
+
+    # Keep outcome rows for audit, but remove free-text notes.
+    db.session.execute(
+        sa.update(DonationOutcome)
+        .where(DonationOutcome.donor_id == profile.id)
+        .values(notes=None)
+    )
+
+    # Stop open alerts/acceptances. A withdrawn slot reopens the request for
+    # the same round, just like a donor withdrawal.
+    reopened: dict = {}
+    responses = db.session.scalars(
+        sa.select(DonorResponse).where(DonorResponse.donor_id == profile.id)
+    ).all()
+    for response in responses:
+        if response.state == ResponseState.ALERTED:
+            response.state = ResponseState.DECLINED
+            response.responded_at = response.responded_at or moment
+        elif response.state in {ResponseState.ACCEPTED, ResponseState.CONTACTED}:
+            request = db.session.get(BloodRequest, response.request_id)
+            if request is not None and not request.is_final:
+                response.state = ResponseState.WITHDRAWN
+                response.responded_at = moment
+                reopened[request.id] = request
+                from ..common.audit import record_request_event
+
+                record_request_event(
+                    request.id,
+                    "donor_account_deleted",
+                    detail={"donor_id": str(profile.id)},
+                    actor_user_id=user.id,
+                )
+    db.session.flush()
+
+    for request in reopened.values():
+        refresh_status_from_responses(request, actor_user_id=user.id)
+        _resume_waves_if_possible(request, user.id)
+        hospital = db.session.get(Hospital, request.hospital_id)
+        if hospital is not None and hospital.user_id:
+            notify_user(
+                hospital.user_id,
+                "A donor withdrew",
+                "A donor withdrew from your request.",
+                request_id=request.id,
+            )
+
+    # Anonymise the profile but keep the row for history foreign keys.
     profile.full_name = "Deleted donor"
     profile.phone = None
     profile.email = None
+    profile.blood_group = None
     profile.latitude = None
     profile.longitude = None
     profile.location_label = None
     profile.date_of_birth = None
+    profile.last_donation_date = None
+    profile.donation_source = DonationSource.UNKNOWN
     profile.is_available = False
     profile.alerts_enabled = False
     profile.consent_status = ConsentStatus.WITHDRAWN
-    db.session.add(
-        ConsentRecord(
-            donor_id=profile.id,
-            status=ConsentStatus.WITHDRAWN,
-            version=profile.consent_version or CONSENT_VERSION,
-        )
-    )
+    profile.consent_at = None
+    profile.consent_version = None
+    profile.updated_at = moment
+
+    # Scrub the login account and revoke all sessions in the same transaction.
     user.email = f"deleted-{user.id}@invalid.local"
+    mark_account_deleted(user, commit=False)
+
     record_audit(
         "donor_account_deleted",
         target_type="donor_profile",
         target_id=profile.id,
-        detail={"user_id": str(user.id)},
+        detail={"user_id": str(user.id), "withdrawn_requests": len(reopened)},
         actor_user_id=user.id,
     )
-    mark_account_deleted(user)
     db.session.commit()
 
 

@@ -10,7 +10,12 @@ from ..common.errors import ApiError
 from ..common.geo import haversine_km
 from ..extensions import db
 from ..models import AwarenessCampaign, CampRegistration, DonationCamp, Hospital, User
-from ..models.enums import CampStatus, CampaignStatus
+from ..models.enums import (
+    FINAL_REQUEST_STATUSES,
+    CampStatus,
+    CampaignStatus,
+    HospitalStatus,
+)
 
 
 def _as_dt(value) -> datetime:
@@ -247,6 +252,58 @@ def shareable_requests() -> list[dict]:
     return result
 
 
+def community_overview() -> dict:
+    """Aggregate, non-identifying activity counts for the public community page."""
+    from ..models import BloodRequest
+
+    moment = clock_now()
+    verified_hospitals = int(
+        db.session.scalar(
+            sa.select(sa.func.count())
+            .select_from(Hospital)
+            .where(Hospital.status == HospitalStatus.APPROVED)
+        )
+        or 0
+    )
+    active_requests = int(
+        db.session.scalar(
+            sa.select(sa.func.count())
+            .select_from(BloodRequest)
+            .where(BloodRequest.status.notin_(list(FINAL_REQUEST_STATUSES)))
+        )
+        or 0
+    )
+    upcoming_camps = int(
+        db.session.scalar(
+            sa.select(sa.func.count())
+            .select_from(DonationCamp)
+            .where(
+                DonationCamp.status != CampStatus.CANCELLED,
+                DonationCamp.ends_at >= moment,
+            )
+        )
+        or 0
+    )
+    published_campaigns = int(
+        db.session.scalar(
+            sa.select(sa.func.count())
+            .select_from(AwarenessCampaign)
+            .where(AwarenessCampaign.status == CampaignStatus.PUBLISHED)
+        )
+        or 0
+    )
+    return {
+        "verified_hospitals": verified_hospitals,
+        "active_requests": active_requests,
+        "upcoming_camps": upcoming_camps,
+        "published_campaigns": published_campaigns,
+        "note": (
+            "Aggregate counts only. No donor, patient, contact or medical details "
+            "are included."
+        ),
+    }
+
+
 def request_map_payload(filters: dict | None = None) -> dict:
     """Privacy-safe map data: approved hospitals and active requests only.
 
@@ -314,7 +371,11 @@ def request_map_payload(filters: dict | None = None) -> dict:
             "component": component or None,
             "urgency": urgency or None,
         },
-        "privacy_note": "Map markers use approximate hospital locations rounded to about 1 km. Donor and patient details are not shown.",
+        "privacy_note": (
+            "Map markers use approximate hospital locations rounded to about 1 km. "
+            "Donor and patient details are not shown. Location and distance are not "
+            "medical compatibility or eligibility."
+        ),
     }
 
 

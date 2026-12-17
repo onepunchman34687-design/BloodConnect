@@ -182,9 +182,22 @@ def reactivate_account(user: User) -> User:
     return user
 
 
-def mark_account_deleted(user: User) -> User:
-    """Deactivate an account and revoke its sessions (Phase 2 adds anonymisation)."""
+DELETED_PASSWORD_MARKER = "!deleted-account"
+
+
+def mark_account_deleted(user: User, *, commit: bool = True) -> User:
+    """Deactivate an account and revoke its sessions immediately.
+
+    The stored password verifier is replaced with a value that cannot match
+    any password. Callers that anonymise related rows can pass ``commit=False``
+    so the whole deletion is one transaction.
+    """
     user.status = UserStatus.DELETED
+    user.password_hash = DELETED_PASSWORD_MARKER
+    user.last_login_at = None
+    user.suspension_reason = None
+    user.suspended_at = None
     user.revoke_sessions()
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return user

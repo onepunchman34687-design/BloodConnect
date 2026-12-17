@@ -1,9 +1,23 @@
 import { type ReactNode, useState } from 'react';
+import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { roleLabel } from '../lib/roles';
 import { BrandMark } from './BrandMark';
 import { Disclaimer } from './Disclaimer';
 import { Icon } from './Icon';
+
+const PUBLIC_LINKS = [
+  { to: '/awareness', label: 'Awareness' },
+  { to: '/community', label: 'Community' },
+  { to: '/map', label: 'Map' },
+  { to: '/components', label: 'Components' },
+];
+
+function navLinkClass({ isActive }: { isActive: boolean }, extra = ''): string {
+  return `rounded-lg px-2.5 py-1.5 transition-colors ${extra} ${
+    isActive ? 'bg-brand-50 font-medium text-brand-800' : 'hover:bg-slate-100 hover:text-ink-900'
+  }`;
+}
 
 function initials(email: string): string {
   const name = email.split('@')[0] ?? '';
@@ -32,11 +46,12 @@ export function Layout({ children }: { children: ReactNode }) {
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur">
         <div className="mx-auto flex h-16 w-full max-w-shell items-center justify-between gap-4 px-4 sm:px-6">
           <BrandMark />
-          <nav className="hidden items-center gap-1 text-sm text-ink-600 sm:flex">
-            <a href="/awareness" className="rounded-lg px-2.5 py-1.5 transition-colors hover:bg-slate-100 hover:text-ink-900">Awareness</a>
-            <a href="/community" className="rounded-lg px-2.5 py-1.5 transition-colors hover:bg-slate-100 hover:text-ink-900">Community</a>
-            <a href="/map" className="rounded-lg px-2.5 py-1.5 transition-colors hover:bg-slate-100 hover:text-ink-900">Map</a>
-            <a href="/components" className="rounded-lg px-2.5 py-1.5 transition-colors hover:bg-slate-100 hover:text-ink-900">Components</a>
+          <nav className="hidden items-center gap-1 text-sm text-ink-600 sm:flex" aria-label="Public sections">
+            {PUBLIC_LINKS.map((link) => (
+              <NavLink key={link.to} to={link.to} className={(state) => navLinkClass(state)}>
+                {link.label}
+              </NavLink>
+            ))}
           </nav>
 
           {user ? (
@@ -71,6 +86,13 @@ export function Layout({ children }: { children: ReactNode }) {
             </div>
           ) : null}
         </div>
+        <nav className="flex items-center gap-1 overflow-x-auto border-t border-slate-100 px-4 py-1.5 text-sm text-ink-600 sm:hidden" aria-label="Public sections">
+          {PUBLIC_LINKS.map((link) => (
+            <NavLink key={link.to} to={link.to} className={(state) => navLinkClass(state, 'shrink-0')}>
+              {link.label}
+            </NavLink>
+          ))}
+        </nav>
       </header>
 
       <main className="animate-fade-up mx-auto w-full max-w-shell flex-1 px-4 py-8 sm:px-6 sm:py-10">{children}</main>

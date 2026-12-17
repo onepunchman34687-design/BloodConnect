@@ -1,7 +1,11 @@
-"""Phase 5 geographic map, filters and privacy checks."""
+"""Community overview, geographic map, filters and privacy checks."""
+
+from datetime import timedelta
 
 from app.extensions import db
-from app.models import BloodRequest
+from app.models import AwarenessCampaign, BloodRequest, DonationCamp
+from app.models.enums import CampaignStatus
+from tests.conftest import FIXED_NOW
 
 
 def test_map_returns_approved_hospitals_and_active_requests_without_private_fields(
@@ -21,6 +25,7 @@ def test_map_returns_approved_hospitals_and_active_requests_without_private_fiel
     assert response.status_code == 200
     payload = response.get_json()
     assert payload["privacy_note"]
+    assert "not medical compatibility" in payload["privacy_note"]
     assert len(payload["hospitals"]) == 1
     hospital_row = payload["hospitals"][0]
     assert hospital_row["blood_bank_bed"] == "Bed 4"
@@ -76,6 +81,77 @@ def test_public_request_hides_private_fields_and_closed_request_is_not_found(
 
     closed = api("get", f"/api/community/requests/{request_id}")
     assert closed.status_code == 404
+
+
+def test_community_overview_returns_only_aggregate_counts(app, api, hospital, make_request):
+    approved = hospital()
+    hospital(email="pending@example.com", approved=False)
+    make_request(approved, start_round=False)
+
+    with app.app_context():
+        db.session.add(
+            DonationCamp(
+                title="Upcoming camp",
+                venue="Community hall",
+                starts_at=FIXED_NOW + timedelta(days=1),
+                ends_at=FIXED_NOW + timedelta(days=1, hours=2),
+            )
+        )
+        db.session.add(
+            DonationCamp(
+                title="Past camp",
+                venue="Community hall",
+                starts_at=FIXED_NOW - timedelta(days=2),
+                ends_at=FIXED_NOW - timedelta(days=1),
+            )
+        )
+        db.session.add(
+            AwarenessCampaign(
+                title="Published campaign",
+                body="General awareness information.",
+                status=CampaignStatus.PUBLISHED,
+            )
+        )
+        db.session.add(
+            AwarenessCampaign(
+                title="Draft campaign",
+                body="General awareness information.",
+                status=CampaignStatus.DRAFT,
+            )
+        )
+        db.session.commit()
+
+    response = api("get", "/api/community/overview")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert set(payload) == {
+        "verified_hospitals",
+        "active_requests",
+        "upcoming_camps",
+        "published_campaigns",
+        "note",
+    }
+    assert payload["verified_hospitals"] == 1
+    assert payload["active_requests"] == 1
+    assert payload["upcoming_camps"] == 1
+    assert payload["published_campaigns"] == 1
+    assert payload["note"]
+
+
+def test_community_hospitals_lists_only_approved_public_details(api, hospital):
+    hospital()
+    hospital(email="pending@example.com", approved=False)
+
+    response = api("get", "/api/community/hospitals")
+    assert response.status_code == 200
+    rows = response.get_json()["hospitals"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["name"] == "City General Hospital"
+    assert "blood_bank_floor" in row
+    assert "donation_open_time" in row
+    assert "donor" not in row
+    assert "patient" not in row
 
 
 def test_donor_hospital_list_is_sorted_by_distance_and_shows_donation_timing(

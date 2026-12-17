@@ -72,7 +72,7 @@ def test_in_app_notification_is_written_once(hospital, donor, make_request, poll
     assert count == 1
 
 
-def test_email_without_smtp_retries_then_fails(hospital, donor, make_request, poll, tick, app):
+def test_email_without_smtp_fails_without_retrying(hospital, donor, make_request, poll, tick, app):
     hospital_row = hospital()
     donor(last_donation="2025-01-01")
     request_id = make_request(hospital_row)
@@ -85,8 +85,10 @@ def test_email_without_smtp_retries_then_fails(hospital, donor, make_request, po
                 NotificationDelivery.channel == "EMAIL",
             )
         )
-        assert delivery.status.value == "PENDING"
+        # Missing SMTP configuration is permanent; it must not retry.
+        assert delivery.status.value == "FAILED"
         assert delivery.last_error == "email_not_configured"
+        assert delivery.attempts == 1
 
     for _ in range(3):
         tick(minutes=10)
@@ -100,7 +102,7 @@ def test_email_without_smtp_retries_then_fails(hospital, donor, make_request, po
             )
         )
         assert delivery.status.value == "FAILED"
-        assert delivery.attempts == 3
+        assert delivery.attempts == 1
 
 
 def test_second_wave_widens_radius_and_skips_alerted_donor(

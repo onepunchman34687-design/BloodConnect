@@ -100,7 +100,13 @@ def download_document(hospital_id, document_id):
     db.session.commit()
     return send_file(
         document_path(document.doc_type.value.lower(), document.stored_filename),
-        mimetype="application/pdf" if document.content_type == "pdf" else f"image/{document.content_type}",
+        mimetype=(
+            "application/pdf"
+            if document.content_type == "pdf"
+            else "image/jpeg"
+            if document.content_type in {"jpg", "jpeg"}
+            else f"image/{document.content_type}"
+        ),
         as_attachment=True,
         download_name=document.original_name or "document",
     )

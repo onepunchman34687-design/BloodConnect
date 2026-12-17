@@ -303,6 +303,52 @@ export type Campaign = {
   created_at: string | null;
 };
 
+export type CommunityOverview = {
+  verified_hospitals: number;
+  active_requests: number;
+  upcoming_camps: number;
+  published_campaigns: number;
+  note: string;
+};
+
+export type CommunityHospital = {
+  id: string;
+  name: string | null;
+  address: string | null;
+  phone: string | null;
+  contact_email: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  blood_bank_floor: string | null;
+  blood_bank_room: string | null;
+  blood_bank_bed: string | null;
+  donation_days: string | null;
+  donation_open_time: string | null;
+  donation_close_time: string | null;
+};
+
+export type ShareableRequest = {
+  id: string;
+  blood_group: string;
+  component: string;
+  urgency: string;
+  status: string;
+  required_by: string;
+  hospital: {
+    id: string | null;
+    name: string | null;
+    address: string | null;
+    phone: string | null;
+    blood_bank_floor: string | null;
+    blood_bank_room: string | null;
+    blood_bank_bed: string | null;
+    donation_days: string | null;
+    donation_open_time: string | null;
+    donation_close_time: string | null;
+  } | null;
+  link: string;
+};
+
 export type MapHospital = {
   id: string;
   name: string | null;

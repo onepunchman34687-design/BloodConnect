@@ -16,26 +16,29 @@ e-RaktKosh, a licensed blood bank, or any medical professional.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Project setup, database, authentication, roles | Done |
-| 2 | Donor profile and consent | Done |
-| 3 | Hospital verification and requests | Done |
-| 4 | Matching and scheduler | Done (demo rule set only) |
-| 5 | Acceptance and hospital handoff | Done |
-| 6 | Testing, security, deployment notes | Done |
+| 1 | Project setup, database, authentication, roles | Implemented |
+| 2 | Donor profile and consent | Implemented; retention policy needs product-owner/legal review |
+| 3 | Hospital verification and requests | Implemented; administrator document review only, no automated licence validation |
+| 4 | Matching and scheduler | Scheduler implemented; automatic matching is disabled by default and the rule set is demo-only |
+| 5 | Acceptance and hospital handoff | Implemented |
+| 6 | Testing, security, deployment notes | Implemented for the documented scope; production hardening and legal/medical review still open |
 
-There are exactly three roles: donor, hospital and administrator. There is no
-SMS, no inventory, no gamification and no AI in this project.
+No phase is claimed as clinically approved or production-ready without that
+review. There are exactly three roles: donor, hospital and administrator. There
+is no SMS, no inventory, no gamification and no AI in this project.
 
 ## Enhancement features
 
 | Area | What is included |
 |---|---|
-| Awareness | Public awareness articles, admin article management, blood component education |
+| Awareness | Purpose, donor and hospital how-it-works flows, general visit preparation, medical-boundary reminders, published awareness articles and admin article management |
 | Donation history | Self-reported records, hospital-verified records, totals and milestones |
-| Community | Donation camps, registrations, awareness campaigns, verified hospital directory |
+| Community | Guidelines, participation paths, aggregate non-identifying activity counts, donation camps, registrations, awareness campaigns, verified hospital directory, shareable requests and verification/reporting guidance |
+| Components | Blood component education and published component articles |
 | Sharing | Privacy-safe shareable blood requests at `/requests/:id` |
-| Map | Active request map with blood group, component and urgency filters |
+| Map | Approximate self-contained hospital/request map with blood group, component and urgency filters, legend, accessible list view and optional user-initiated distance |
 | Hospital details | Donation days and times, floor, room and bed number |
+| Reusable UI | Shared section headings, process steps, hospital cards and map legend; existing Alert, EmptyState, Skeleton and StatCard components are reused |
 
 Seed starter awareness content with `flask seed-awareness`.
 
@@ -46,7 +49,8 @@ Seed starter awareness content with `flask seed-awareness`.
 * Sessions: Flask-Session with PostgreSQL storage.
 * Scheduler: one separate process. PostgreSQL is the queue.
 
-No Celery, no Redis, no external message broker.
+No Celery and no external message broker. Production rate limiting needs a
+shared store such as Redis; development and tests can use in-memory storage.
 
 ## Requirements
 
@@ -73,16 +77,20 @@ cd bloodconnect
 cp .env.example .env          # then edit .env
 ```
 
-In `.env` you must set:
+For the application you must set:
 
 * `SECRET_KEY` - generate with
   `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 * `DATABASE_URL` - your PostgreSQL URL, for example
   `postgresql+psycopg://bloodconnect:change-me@127.0.0.1:5432/bloodconnect`.
-* `TEST_DATABASE_URL` - the test database. Its name must contain `test`.
 
-Optional keys: `MATCHING_MODE`, `SCHEDULER_POLL_SECONDS`, `SMTP_*` and
-`FRONTEND_ORIGIN`. See `.env.example`.
+For tests set `TEST_DATABASE_URL` to a dedicated test database whose name
+contains `test`; tests do not need `SECRET_KEY` or `DATABASE_URL`.
+
+Tests need only `TEST_DATABASE_URL` (below). Optional keys include
+`MATCHING_MODE`, `SCHEDULER_POLL_SECONDS`, `DELIVERY_MAX_ATTEMPTS`, `SMTP_*`,
+`VAPID_*`, `SMARTQUEUE_*`, `INTEGRATION_API_KEY` and `FRONTEND_ORIGIN`. See
+`.env.example` for placeholders and explanations.
 
 Then:
 
@@ -141,12 +149,20 @@ worker at `/sw.js` shows the alert, even when the tab is closed. The three
 
 Keep the keys out of git, and use different keys for production.
 
-### Delivery semantics
+### Delivery semantics and failures
 
 Delivery is **at-least-once**, never exactly-once. A crash after the provider
 accepts a message but before PostgreSQL records `SENT` can send that message
 again. A unique key on (request, donor, channel, purpose) stops duplicate
 delivery **records**, and a donor is never matched twice for one request.
+
+Email and web push use bounded retries (`DELIVERY_MAX_ATTEMPTS`, capped at 10)
+only for temporary failures such as timeouts, network errors and HTTP 429/5xx.
+Permanent failures - missing SMTP/VAPID credentials, authentication failures,
+rejected recipients and expired push subscriptions (404/410) - are marked
+`FAILED` immediately. Delivery rows store short safe codes such as
+`email_not_configured` or `push_subscription_invalid`, never raw provider
+errors or credentials. A disabled optional integration needs no credentials.
 
 ## Create the first administrator
 
@@ -185,18 +201,34 @@ why the session cookie can stay `SameSite=Lax` during development.
 
 ## Run the tests
 
-The tests need `TEST_DATABASE_URL`, and the database name must contain `test`.
-The application refuses to start in test mode otherwise, so a test run cannot
-wipe the development database.
+The testing app is self-contained: tests do not read the development or
+production `SECRET_KEY` or `DATABASE_URL`. Tests need only a dedicated
+PostgreSQL `TEST_DATABASE_URL` whose database name contains `test` (for example
+`bloodconnect_test`). The app refuses to start in test mode when that setting
+is missing, when the name has no `test`, or when it points at the same database
+as `DATABASE_URL`. This guard stops a test run from wiping real data.
+
+A new contributor can run tests from a clean checkout with:
 
 ```bash
-cd backend
+# Create the test role/database once (see PostgreSQL setup above).
+cd bloodconnect/backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements.txt
+set TEST_DATABASE_URL=postgresql+psycopg://bloodconnect:change-me@127.0.0.1:5432/bloodconnect_test
+# macOS/Linux: export TEST_DATABASE_URL=...
 python -m pytest -q
 ```
 
+Set `TEST_DATABASE_URL` in `.env` or the shell environment. `SECRET_KEY` and
+`DATABASE_URL` are not required for the test configuration. Tests never call
+real SmartQueue, email or web-push services; those calls are mocked or stubbed.
+
 The suite covers authentication and sessions, donor profile and consent,
-hospital verification, requests and the status machine, matching rules, the
-scheduler, responses and the handoff, notifications, the admin API and the
+account deletion and retention, hospital verification, upload safety, requests
+and the status machine, matching rules, the scheduler, responses and the
+handoff, notifications and external-service failures, the admin API and the
 security headers. The application clock is injected, so no test waits for a
 real interval.
 
@@ -258,9 +290,13 @@ donation visit gets a queue token the donor can show at the blood bank.
    visit cards ("Queue token T-0472"). Completing the visit marks the token
    `completed`. Cancelling the visit marks it `skipped`.
 
-BloodConnect calls SmartQueue with a short timeout and ignores errors. If
-SmartQueue is off or down, visits still work and show no token. To turn the
-link off, leave `SMARTQUEUE_URL` empty.
+BloodConnect calls SmartQueue with a short timeout and bounded retries for
+temporary failures (timeouts, network errors, HTTP 429/5xx and invalid
+responses). Permanent client errors are not retried. Calls are idempotent
+because the visit id is the external reference, so a retry reuses the same
+token. If SmartQueue is off, has no API key, or is down, visits still work and
+show no token. Logs never include the API key, donor details or payload. To
+turn the link off, leave `SMARTQUEUE_URL` empty (no key needed then).
 
 ## What each role can do
 
@@ -315,6 +351,7 @@ donor is never alerted twice for one request.
 | POST | `/api/hospital/requests/:id/donors/:donorId/contact` | hospital |
 | POST | `/api/hospital/requests/:id/donors/:donorId/outcome`, `.../did-not-arrive` | hospital |
 | GET | `/api/awareness/articles`, `/api/awareness/articles/:slug` | anyone |
+| GET | `/api/community/overview` | anyone (aggregate counts only) |
 | GET | `/api/community/camps`, `/api/community/campaigns`, `/api/community/hospitals` | anyone |
 | GET | `/api/community/requests/shareable`, `/api/community/requests/:id` | anyone |
 | GET | `/api/community/request-map` | anyone (privacy-safe fields only) |
@@ -346,8 +383,13 @@ working on their very next request.
 role's routes by hiding or editing a button in the browser.
 
 **Documents.** Hospital licences and requisition slips live in a private
-folder with random file names. Every download checks the caller's role and
-ownership and writes an audit entry.
+folder with random file names. Uploads are checked for size, allowed
+extension, declared MIME type, file signature and basic format integrity
+(PDF `startxref`/`%%EOF`, PNG `IHDR`/`IEND`, JPEG end marker). Original file
+names are display-only and sanitised; path traversal names are never used on
+disk. A failed write or database commit removes the stored file so no orphan
+is left. Every download checks the caller's role and ownership and writes an
+audit entry.
 
 **Passwords.** Argon2id hashes, a minimum length, a letter, a number and a
 short blocklist of common passwords. Login failures give the same message for
@@ -361,13 +403,76 @@ an unknown email and a wrong password.
 * There is no endpoint that lists donors and no public donor directory.
 * A hospital sees a donor's name and phone only after that donor accepts, and
   each contact reveal is logged.
-* Deleting a donor account anonymises the profile and revokes the session.
-  Operational history stays for audit, without personal details.
+* Deleting a donor account follows the documented deletion/anonymisation
+  policy below. Sessions are revoked and the account cannot log in again.
 * The public request map shows approved hospital locations rounded to about
   1 km and active request details only. It never shows patient references,
-  requisition files, donor contacts or exact donor locations.
+  requisition files, donor contacts or exact donor locations. The optional
+  distance feature uses browser location only after the user chooses it; the
+  coordinates stay in the browser and are not sent to the API.
+* The community overview returns aggregate counts only. It contains no donor,
+  patient, contact or medical details. There is no public chat, social feed or
+  public reporting form in this version.
 * Public request pages show hospital and request details only, never patient
   or donor information.
+
+## Deletion and anonymisation policy
+
+This policy is implemented by `DELETE /api/donor/account` after password
+re-verification. It is a product/engineering policy, not a legal determination.
+
+**Removed or stopped immediately**
+* Login access: password verifier replaced with an unusable marker, status set
+to `DELETED`, sessions revoked, email replaced with a non-routable
+`deleted-<uuid>@invalid.local` address and last-login data cleared.
+* Direct identifiers in the donor profile (name, phone, email, date of birth,
+blood group, rounded location, last donation date, consent history).
+* Push subscriptions, the donor's own notifications, camp registrations,
+self-reported donation records and free-text notes on retained records.
+* Pending/processing notification deliveries are marked `EXPIRED`; open visits
+are cancelled and their queue tokens closed/cleared; open alerts become
+`DECLINED`; open acceptances/contacted responses become `WITHDRAWN` so the
+request can remobilise. The hospital is notified that a donor withdrew.
+* The donor's name is redacted from in-app notifications already sent to other
+users. Messages already delivered by email or browser push cannot be recalled.
+
+**Retained as pseudonymous operational/audit history**
+* The donor profile row remains as `"Deleted donor"` with no direct identifiers,
+so foreign keys in retained records remain valid.
+* Verified donation records (without notes), request history, matches,
+responses, outcomes (without notes), contact-access logs and audit logs stay
+linked to the pseudonymous donor id.
+* These records are needed for request safety/audit and to explain prior
+contact disclosures. The account holder's legal name and phone are no longer
+available through the app.
+
+**Product-owner decisions still needed**
+* A retention period for pseudonymous audit/history rows and a process to purge
+or further anonymise them after that period.
+* Whether verified donation history should be purged on deletion or kept longer
+for hospital audit, and whether delegating/legal-hold exceptions apply.
+* The final privacy notice wording and lawful basis (this code does not invent
+legal requirements or claim DPDP compliance).
+
+## Feature status and remaining work
+
+| Feature | Status | Notes |
+|---|---|---|
+| Donor accounts, profiles, consent, deletion | Implemented | Retention periods need product-owner/legal sign-off |
+| Awareness and components education | Implemented | General non-medical content; no individualized eligibility or compatibility advice |
+| Community, camps, campaigns and shareable requests | Implemented | No public chat/social feed and no public reporting form; hospital approval is admin-reviewed only |
+| Community aggregate overview | Implemented | Counts computed from real deployment data only; no donor, patient or contact details |
+| Map | Implemented | Approximate SVG diagram plus accessible list view; no external tile provider or API key; optional distance is client-side and user-initiated |
+| Hospital verification and requests | Implemented | Documents are admin-reviewed; no automated licence validation |
+| Automatic matching | Disabled by default; demo rule set only | Production startup requires `MATCHING_MODE=disabled`; not medically approved |
+| Acceptance, handoff, outcomes | Implemented | Contact reveal is logged; no clinical eligibility decision |
+| Donation history | Implemented | Donation records are self-reported or hospital-marked, not a medical record |
+| In-app notifications | Implemented | Durable inbox |
+| Email and web push | Optional | Require SMTP or VAPID credentials; disabled without them |
+| SmartQueue link | Optional/demo | Best-effort queue tokens; not required for visits |
+| SMS and inventory management | Not implemented | Out of scope; use e-RaktKosh/blood-bank systems for inventory |
+| Password reset and email verification | Not implemented | Remaining work |
+| DPDP/legal compliance and clinical approval | Not established | Needs legal, institutional and qualified medical review |
 
 ## Known limitations
 
@@ -377,30 +482,123 @@ an unknown email and a wrong password.
   periods, grievance-officer details, cross-border storage, breach reporting
   and a formal data-processing agreement with each hospital.
 * Email addresses are not verified yet, and there is no password reset flow.
-* The in-memory rate-limit store is per process. A multi-worker production
-  deployment needs a shared store.
+* Production refuses in-memory rate-limit storage because each worker keeps
+  its own counts. Multi-worker deployment needs Redis or another supported
+  shared store.
 * Browser alerts need VAPID keys and a browser that allows notifications. The
   service worker is not cached, so it does not run offline.
 * Delivery is at-least-once, as described above.
 * No production donor alert can be sent until a medical officer reviews the
   matching rules.
+* This application is not a clinical decision system and is not medically
+  approved for donor eligibility, compatibility or inventory decisions.
+* There is no public reporting form, moderation queue or public messaging in
+  this version. Reporting guidance tells users to contact the hospital or the
+  deployment administrator directly. An in-app reporting and moderation
+  workflow needs a product-owner decision and an abuse-handling process.
+* The map is a self-contained approximate diagram with no external tile
+  provider or API key. If a tile provider is added later, configure it
+  server-side, never expose a private key in the frontend bundle, and keep the
+  list view as a graceful fallback when map tiles are unavailable.
+* Existing seeded awareness articles are content rows, not medically reviewed
+  guidance. An administrator should review any edited or newly seeded article
+  content before publishing.
 
-## Deploying and backing up (outline)
+## Production deployment and operations
 
-1. Run PostgreSQL with a strong password and TLS. Use a separate database and a
-   separate role for tests.
-2. Set `FLASK_ENV=production`, `SESSION_COOKIE_SECURE=true` and
-   `SESSION_COOKIE_SAMESITE=Lax` (or `None` with HTTPS for a cross-site split).
-   Serve over HTTPS only.
-3. Build the frontend (`npm run build`) and serve `frontend/dist` from a static
-   server that proxies `/api` to Flask on the same site.
-4. Run `flask db upgrade` before starting the API.
-5. Run exactly one scheduler process. More than one is safe for correctness
-   thanks to `SKIP LOCKED`, but one is enough.
-6. Back up the database daily with `pg_dump`, keep the upload folder
-   (`UPLOAD_DIR`) in the same backup set, and test a restore.
-7. Keep `SECRET_KEY` and database credentials outside the repository, and
-   rotate them if they leak.
+### 1. Server and database setup
+
+* Run PostgreSQL 16 with TLS, a dedicated application role/database and a
+  separate role/database for tests. Keep the test database off production.
+* Serve the site over HTTPS only (reverse proxy or managed load balancer). Use
+  a production WSGI server (for example Gunicorn on Linux or Waitress on
+  Windows); do not expose Flask's development server. Multiple API workers are
+  supported, but rate limiting then requires shared storage.
+* Build the frontend with `npm run build` and serve `frontend/dist` on the same
+  site as the API, proxying `/api` to the WSGI server. If the frontend is on a
+  different site, set `FRONTEND_ORIGIN` to that exact https origin and use
+  `SESSION_COOKIE_SAMESITE=None` with `SESSION_COOKIE_SECURE=true`.
+* Create a private, persistent upload directory (`UPLOAD_DIR`) with permissions
+  limited to the API user. Back it up with the database.
+
+### 2. Environment configuration
+
+Set `FLASK_ENV=production` and copy placeholders from `.env.example` into your
+secret manager or server environment. At startup the app fails for unsafe or
+missing settings, including:
+
+* weak/placeholder `SECRET_KEY` (at least 32 random characters);
+* missing or non-PostgreSQL `DATABASE_URL`, or placeholder password;
+* `SESSION_COOKIE_SECURE=false`, invalid `SESSION_COOKIE_SAMESITE`, or a
+  non-https/wildcard `FRONTEND_ORIGIN`;
+* `RATELIMIT_STORAGE_URI` using `memory://` instead of a shared store such as
+  `redis://` or `rediss://` (install the matching Python client, e.g. `redis`);
+* `MATCHING_MODE` other than `disabled`;
+* `DELIVERY_MAX_ATTEMPTS` outside 1-10;
+* enabled SmartQueue without a strong `SMARTQUEUE_API_KEY`, weak
+  `INTEGRATION_API_KEY`, SMTP with missing sender/auth password, or only one
+  VAPID key / a missing VAPID key file.
+
+Optional integrations stay disabled when their URL/host/keys are empty and need
+no credentials. Never put secrets in `.env.example`, the repository or logs.
+
+### 3. Database migrations and scheduler
+
+1. Back up the database before upgrading.
+2. Run `flask db upgrade` from `backend/` with `FLASK_APP=run.py`.
+3. Run the API under the production WSGI server.
+4. Run exactly one scheduler process (`python scheduler.py`) as a managed
+   service. Multiple schedulers are safe for correctness because of
+   `SELECT ... FOR UPDATE SKIP LOCKED`, but one is enough. Set
+   `SCHEDULER_POLL_SECONDS` appropriately and monitor its logs.
+
+No schema migration is required for the reliability changes in this batch;
+the existing tables already support the deletion policy and delivery statuses.
+
+### 4. Health checks and monitoring
+
+* `GET /api/health` returns `200 {"status":"ok","database":"ok"}` when the
+  app can query PostgreSQL, and `503` with `degraded` otherwise. Use it for the
+  load-balancer/readiness probe; it does not expose secrets.
+* Monitor API 5xx responses, scheduler errors, `notification_deliveries` rows
+  in `PENDING`/`FAILED` with `attempts`/`last_error`, disk space for
+  `UPLOAD_DIR`, and database connection health.
+* Confirm the scheduler is running: due requests should move through
+  `OPEN -> ALERTING` and deliveries should leave `PENDING` when channels work.
+
+### 5. Backups and restore
+
+1. Back up the database daily with `pg_dump` (or managed snapshots) and keep
+   `UPLOAD_DIR` in the same encrypted backup set. Retain backups for a period
+   agreed with the product owner, subject to legal/privacy review.
+2. Also back up the deployment environment/secrets through your secret manager
+   (not in the same plain file as database dumps).
+3. Test restore regularly in an isolated environment:
+   * stop API and scheduler writes;
+   * restore the database dump into a fresh database with the application role;
+   * restore `UPLOAD_DIR` files to the configured path with correct ownership;
+   * point a staging app at the restored data, run `flask db upgrade` if the
+     dump is older than the code, start the API and check `/api/health` plus
+     login/download of a known document;
+   * confirm counts and recent audit rows before switching traffic back.
+4. Never restore a production dump into the test database used by automated
+   tests.
+
+### 6. Secret management and rotation
+
+* Keep `SECRET_KEY`, `DATABASE_URL`, SMTP, VAPID, SmartQueue and
+  `INTEGRATION_API_KEY` values in a secret manager or restricted environment
+  file; exclude `.env`, keys and uploads from git. `.env.example` contains
+  placeholders only.
+* Restrict file permissions and access to deployment roles. Do not log secrets,
+  raw provider errors, donor payloads or credentials.
+* Rotate `SECRET_KEY` after a suspected leak: changing it invalidates signed
+  state and sessions; users must sign in again. Rotate database/SMTP/VAPID/
+  SmartQueue credentials by updating the secret store and restarting API and
+  scheduler processes together. Revoke old integration keys in SmartQueue when
+  rotating `INTEGRATION_API_KEY`.
+* Rotate keys with different values for development, staging and production.
+
 
 ## Notes for the demonstration
 

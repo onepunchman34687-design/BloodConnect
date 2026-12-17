@@ -13,7 +13,7 @@ from ..common.audit import record_audit
 from ..common.clock import now as clock_now
 from ..common.errors import ApiError
 from ..common.geo import round_coordinates
-from ..common.storage import save_document
+from ..common.storage import delete_document, sanitize_original_name, save_document
 from ..common.validation import validate_email
 from ..extensions import db
 from ..models import Hospital, HospitalBloodStock, HospitalDocument
@@ -289,12 +289,17 @@ def add_document(hospital: Hospital, file_storage, doc_type: str) -> HospitalDoc
         hospital_id=hospital.id,
         doc_type=kind,
         stored_filename=stored_name,
-        original_name=(file_storage.filename or "")[:200],
+        original_name=sanitize_original_name(file_storage.filename),
         content_type=extension,
         size_bytes=size,
     )
-    db.session.add(document)
-    db.session.commit()
+    try:
+        db.session.add(document)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        delete_document(kind.value.lower(), stored_name)
+        raise
     return document
 
 

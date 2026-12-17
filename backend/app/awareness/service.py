@@ -89,7 +89,7 @@ def seed_awareness_content() -> int:
         },
         {
             "slug": "blood-components",
-            "title": "The four main blood components",
+            "title": "Parts of blood",
             "category": "blood_components",
             "summary": "Red cells, white cells, platelets and plasma.",
             "body": (
@@ -107,15 +107,17 @@ def seed_awareness_content() -> int:
             "category": "myths_facts",
             "summary": "Common misconceptions about donating blood.",
             "body": (
-                "Myth: blood donation causes permanent weakness. Fact: a healthy donor "
-                "recovers the donated volume in a short time, and blood banks check "
-                "donors before donation. Myth: donating blood reduces immunity. Fact: "
-                "the body replaces donated cells. Myth: people with tattoos can never "
-                "donate. Fact: donation may be possible after a waiting period set by "
-                "the blood bank. Myth: blood donation is always painful. Fact: most "
-                "donors feel only a brief pinch. Myth: only rare groups are needed. "
-                "Fact: all blood groups are needed. Final eligibility is decided by "
-                "qualified professionals."
+                "Myth: blood donation causes permanent weakness. Fact: blood banks "
+                "assess donors before donation and give post-donation guidance; ask the "
+                "blood bank about recovery. Myth: donating blood reduces immunity. "
+                "Fact: blood banks screen donors and decide whether donation is "
+                "appropriate; ask them about any health concerns. Myth: people with "
+                "tattoos can never donate. Fact: blood banks apply their own eligibility "
+                "criteria; ask the blood bank. Myth: blood donation is always painful. "
+                "Fact: experiences vary; ask the blood bank what to expect. Myth: only "
+                "rare groups are needed. Fact: hospitals may request different blood "
+                "groups; blood banks decide eligibility and need. Final eligibility is "
+                "decided by qualified professionals."
             ),
         },
         {
@@ -124,10 +126,10 @@ def seed_awareness_content() -> int:
             "category": "donation_process",
             "summary": "Registration, screening, donation and recovery.",
             "body": (
-                "A typical donation visit has these steps: registration; preliminary "
-                "screening such as temperature and blood pressure; medical assessment by "
-                "trained staff; donation, which usually takes a short time; recovery with "
-                "rest and fluids; and post-donation guidance. BloodConnect helps a "
+                "A typical donation visit has these steps: registration; screening by "
+                "blood bank staff; medical assessment by trained staff; donation if "
+                "cleared; rest and post-donation guidance from the blood bank. The "
+                "hospital can explain how much time to allow. BloodConnect helps a "
                 "willing donor reach a verified hospital. It does not replace medical "
                 "screening."
             ),
@@ -138,12 +140,14 @@ def seed_awareness_content() -> int:
             "category": "faq",
             "summary": "Common questions about donation.",
             "body": (
-                "How often can I donate? The blood bank sets the interval based on your "
-                "health and the component. Can I donate if I feel unwell? No, tell the "
-                "staff and they will decide. Does donation take long? The visit includes "
-                "screening and recovery, so allow enough time. Is it safe? Sterile, "
-                "single-use equipment is used. BloodConnect never declares a donor "
-                "medically eligible or compatible."
+                "How often can I donate? Ask the blood bank; intervals depend on their "
+                "assessment and applicable guidance. Can I donate if I feel unwell? "
+                "Tell the blood bank staff and they will decide. Does donation take "
+                "long? The visit includes screening and recovery; ask the hospital how "
+                "much time to allow. Is it safe? Ask the blood bank about its safety "
+                "procedures and any concerns. BloodConnect does not provide medical "
+                "assurance and never declares a donor medically eligible or "
+                "compatible."
             ),
         },
     ]

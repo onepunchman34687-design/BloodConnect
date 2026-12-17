@@ -30,6 +30,10 @@ from app.scheduler.jobs import run_once
 
 STRONG_PASSWORD = "Str0ngPassw0rd!"
 
+# Small valid PDFs for tests. Upload validation checks header, startxref and EOF.
+SAMPLE_PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n"
+SAMPLE_REQUISITION_PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n"
+
 
 def _create_session_table(app) -> None:
     """Ensure the Flask-Session table exists.
@@ -335,7 +339,7 @@ def hospital(login_client, admin, app):
         response = call(
             "post",
             "/api/hospital/documents",
-            data={"doc_type": "LICENCE", "file": (BytesIO(b"%PDF-1.4 test licence"), "licence.pdf")},
+            data={"doc_type": "LICENCE", "file": (BytesIO(SAMPLE_PDF), "licence.pdf")},
             content_type="multipart/form-data",
         )
         assert response.status_code == 201, response.get_data(as_text=True)
@@ -387,7 +391,7 @@ def make_request(app):
             "units_required": str(units),
             "acceptance_target": str(target),
             "required_by": required_by.isoformat(),
-            "requisition": (BytesIO(b"%PDF-1.4 requisition"), "requisition.pdf"),
+            "requisition": (BytesIO(SAMPLE_REQUISITION_PDF), "requisition.pdf"),
         }
         response = hospital_row.call(
             "post", "/api/hospital/requests", data=data, content_type="multipart/form-data"

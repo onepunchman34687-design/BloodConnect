@@ -17,6 +17,11 @@ from conftest import STRONG_PASSWORD
 def _app_from(config_class):
     app = Flask(__name__)
     app.config.from_object(config_class)
+    # Keep these validation tests independent of a developer's .env file.
+    app.config["SECRET_KEY"] = "bc-cookie-9f3a7c2e4b6d8a1f0c5e7d9b2a4f6c8e"
+    app.config["SQLALCHEMY_DATABASE_URI"] = (
+        "postgresql+psycopg://bloodconnect:test-only@127.0.0.1:5432/bloodconnect_test"
+    )
     return app
 
 

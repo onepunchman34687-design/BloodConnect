@@ -34,7 +34,17 @@ from ..models.enums import (
 
 
 class DeliveryError(Exception):
-    """A channel could not deliver the message this time."""
+    """A channel could not deliver the message this time.
+
+    ``retryable`` is False for permanent failures such as missing credentials
+    or an invalid push subscription. ``code`` is a short safe value stored in
+    the delivery row instead of raw provider errors.
+    """
+
+    def __init__(self, code: str, *, retryable: bool = True) -> None:
+        super().__init__(code)
+        self.code = code
+        self.retryable = retryable
 
 
 def notify_user(user_id, title: str, body: str, *, request_id=None) -> Notification:
@@ -162,7 +172,9 @@ def _send_in_app(delivery: NotificationDelivery, donor: DonorProfile, title: str
 def _send_email(donor: DonorProfile, title: str, body: str, idempotency_key: str) -> None:
     cfg = current_app.config
     if not cfg.get("SMTP_HOST"):
-        raise DeliveryError("email_not_configured")
+        raise DeliveryError("email_not_configured", retryable=False)
+    if not donor.email:
+        raise DeliveryError("email_missing_recipient", retryable=False)
 
     message = EmailMessage()
     message["Subject"] = title
@@ -178,19 +190,31 @@ def _send_email(donor: DonorProfile, title: str, body: str, idempotency_key: str
             if cfg.get("SMTP_USER"):
                 server.login(cfg["SMTP_USER"], cfg["SMTP_PASSWORD"])
             server.send_message(message)
+    except smtplib.SMTPAuthenticationError as err:
+        raise DeliveryError("email_auth_failed", retryable=False) from err
+    except smtplib.SMTPRecipientsRefused as err:
+        raise DeliveryError("email_recipient_refused", retryable=False) from err
+    except smtplib.SMTPResponseException as err:
+        # 5xx replies are permanent; 4xx replies are temporary.
+        smtp_code = int(getattr(err, "smtp_code", 0) or 0)
+        if 400 <= smtp_code < 500:
+            raise DeliveryError("email_server_unavailable", retryable=True) from err
+        raise DeliveryError("email_rejected", retryable=False) from err
+    except TimeoutError as err:
+        raise DeliveryError("email_timeout", retryable=True) from err
     except (OSError, smtplib.SMTPException) as err:
-        raise DeliveryError(f"email_failed: {err}") from err
+        raise DeliveryError("email_network_error", retryable=True) from err
 
 
 def _send_push(donor: DonorProfile, title: str, body: str) -> None:
     cfg = current_app.config
     if not cfg.get("VAPID_PRIVATE_KEY") or not cfg.get("VAPID_PUBLIC_KEY"):
-        raise DeliveryError("push_not_configured")
+        raise DeliveryError("push_not_configured", retryable=False)
 
     try:
         from pywebpush import WebPushException, webpush  # type: ignore
     except ImportError as err:  # pragma: no cover - optional dependency
-        raise DeliveryError("push_library_missing") from err
+        raise DeliveryError("push_library_missing", retryable=False) from err
 
     subscriptions = db.session.scalars(
         sa.select(NotificationSubscription).where(
@@ -199,9 +223,12 @@ def _send_push(donor: DonorProfile, title: str, body: str) -> None:
         )
     ).all()
     if not subscriptions:
-        raise DeliveryError("no_push_subscription")
+        raise DeliveryError("no_push_subscription", retryable=False)
 
     payload = json.dumps({"title": title, "body": body})
+    sent = 0
+    had_retryable = False
+    had_permanent = False
     for subscription in subscriptions:
         try:
             webpush(
@@ -214,10 +241,35 @@ def _send_push(donor: DonorProfile, title: str, body: str) -> None:
                 vapid_claims={"sub": cfg["VAPID_SUBJECT"]},
                 timeout=10,
             )
-        except WebPushException as err:  # pragma: no cover - needs a live push service
-            if "410" in str(err) or "404" in str(err):
+            sent += 1
+        except WebPushException as err:
+            response = getattr(err, "response", None)
+            status = getattr(response, "status_code", None)
+            if status in {404, 410}:
                 subscription.active = False
-            raise DeliveryError(f"push_failed: {err}") from err
+                had_permanent = True
+            elif status == 429 or (isinstance(status, int) and status >= 500):
+                had_retryable = True
+            elif isinstance(status, int) and 400 <= status < 500:
+                had_permanent = True
+            else:
+                # Some providers only expose the status in the message.
+                text = str(err)
+                if "410" in text or "404" in text:
+                    subscription.active = False
+                    had_permanent = True
+                else:
+                    had_retryable = True
+        except (TimeoutError, OSError):
+            had_retryable = True
+
+    if sent:
+        return
+    if had_retryable:
+        raise DeliveryError("push_unavailable", retryable=True)
+    if had_permanent:
+        raise DeliveryError("push_subscription_invalid", retryable=False)
+    raise DeliveryError("push_failed", retryable=True)
 
 
 # --- Dispatch ----------------------------------------------------------------
@@ -301,19 +353,22 @@ def dispatch_pending(limit: int = 50, now=None) -> dict:
             delivery.next_retry_at = None
             stats["sent"] += 1
         except DeliveryError as err:
-            max_attempts = int(current_app.config["DELIVERY_MAX_ATTEMPTS"])
-            delivery.last_error = str(err)[:500]
-            if delivery.attempts >= max_attempts:
+            max_attempts = max(1, min(int(current_app.config["DELIVERY_MAX_ATTEMPTS"]), 10))
+            delivery.last_error = err.code[:500]
+            if not err.retryable or delivery.attempts >= max_attempts:
                 delivery.status = DeliveryStatus.FAILED
                 stats["failed"] += 1
             else:
                 delivery.status = DeliveryStatus.PENDING
                 delivery.processing_at = None
-                delivery.next_retry_at = moment + timedelta(minutes=2 * delivery.attempts)
+                delay_minutes = min(2 * delivery.attempts, 30)
+                delivery.next_retry_at = moment + timedelta(minutes=delay_minutes)
                 stats["retrying"] += 1
-        except Exception as err:  # pragma: no cover - unexpected provider error
+        except Exception:  # pragma: no cover - unexpected provider error
+            # Never store raw provider output; it can contain recipient data or
+            # credentials. The short code is enough for operations.
             delivery.status = DeliveryStatus.FAILED
-            delivery.last_error = f"unexpected: {err}"[:500]
+            delivery.last_error = "unexpected_error"
             stats["failed"] += 1
 
         db.session.commit()

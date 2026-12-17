@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from ..common.audit import record_audit, record_request_event
 from ..common.clock import now as clock_now
 from ..common.errors import ApiError
-from ..common.storage import delete_document, document_path
+from ..common.storage import delete_document, document_path, sanitize_original_name
 from ..common.validation import require_json_body
 from ..extensions import db
 from ..matching.engine import availability_for_requests
@@ -101,7 +101,13 @@ def download_document(document_id):
     db.session.commit()
     return send_file(
         document_path(document.doc_type.value.lower(), document.stored_filename),
-        mimetype="application/pdf" if document.content_type == "pdf" else f"image/{document.content_type}",
+        mimetype=(
+            "application/pdf"
+            if document.content_type == "pdf"
+            else "image/jpeg"
+            if document.content_type in {"jpg", "jpeg"}
+            else f"image/{document.content_type}"
+        ),
         as_attachment=True,
         download_name=document.original_name or "document",
     )
@@ -223,7 +229,7 @@ def create_request():
         }
     ]
     fields["requisition_stored_name"] = stored_name
-    fields["requisition_original_name"] = (file_storage.filename or "")[:200]
+    fields["requisition_original_name"] = sanitize_original_name(file_storage.filename)
 
     try:
         created = request_service.create_request_from_payload(
@@ -238,6 +244,10 @@ def create_request():
             409,
             "duplicate_request",
         ) from None
+    except Exception:
+        db.session.rollback()
+        delete_document("requisition", stored_name)
+        raise
 
     return jsonify(message="Request created.", request=created.to_dict()), 201
 
@@ -320,7 +330,13 @@ def download_requisition(request_id):
     suffix = req.requisition_stored_name.rsplit(".", 1)[-1].lower()
     return send_file(
         document_path("requisition", req.requisition_stored_name),
-        mimetype="application/pdf" if suffix == "pdf" else f"image/{suffix}",
+        mimetype=(
+            "application/pdf"
+            if suffix == "pdf"
+            else "image/jpeg"
+            if suffix in {"jpg", "jpeg"}
+            else f"image/{suffix}"
+        ),
         as_attachment=True,
         download_name=req.requisition_original_name or "requisition",
     )

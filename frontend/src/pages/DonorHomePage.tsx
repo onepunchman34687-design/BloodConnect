@@ -687,7 +687,7 @@ export function DonorHomePage() {
                   hint="A hospital appears here after an administrator verifies it."
                 />
               ) : (
-                <ul className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+                <ul className="space-y-2 sm:max-h-[520px] sm:overflow-y-auto sm:pr-1">
                   {hospitals.map((row, index) => (
                     <li
                       key={row.id}

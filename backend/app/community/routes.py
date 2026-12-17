@@ -8,6 +8,11 @@ from ..models import AwarenessCampaign, DonationCamp, Hospital
 from . import community_bp, service
 
 
+@community_bp.get("/overview")
+def overview():
+    return jsonify(service.community_overview())
+
+
 @community_bp.get("/camps")
 def list_camps():
     filters = {
@@ -62,6 +67,12 @@ def list_verified_hospitals():
                 "contact_email": row.contact_email,
                 "latitude": float(row.latitude) if row.latitude is not None else None,
                 "longitude": float(row.longitude) if row.longitude is not None else None,
+                "blood_bank_floor": row.blood_bank_floor,
+                "blood_bank_room": row.blood_bank_room,
+                "blood_bank_bed": row.blood_bank_bed,
+                "donation_days": row.donation_days,
+                "donation_open_time": row.donation_open_time,
+                "donation_close_time": row.donation_close_time,
             }
             for row in rows
         ]

@@ -43,27 +43,27 @@ def _path_or_pem(value: str) -> str:
     return value if os.path.isabs(value) else os.path.join(BASE_DIR, value)
 
 
-def _required(name: str) -> str:
-    value = os.environ.get(name)
-    if value is None or not value.strip():
-        raise RuntimeError(
-            f"Missing required environment variable {name}. "
-            "Copy .env.example to .env and fill it in."
-        )
-    return value.strip()
+def _env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
 
 
 class BaseConfig:
-    """Settings shared by every environment."""
+    """Settings shared by every environment.
 
-    ENV_NAME = os.environ.get("FLASK_ENV", "development")
+    Importing this module must not require secrets or a database URL. The
+    testing configuration supplies its own values, and create_app() validates
+    the final configuration for the selected environment.
+    """
+
+    ENV_NAME = _env("FLASK_ENV", "development") or "development"
 
     # --- Core ---
-    SECRET_KEY = _required("SECRET_KEY")
+    # Validated at start-up in app._validate_config().
+    SECRET_KEY = _env("SECRET_KEY")
     JSON_SORT_KEYS = False
 
     # --- Database ---
-    SQLALCHEMY_DATABASE_URI = _required("DATABASE_URL")
+    SQLALCHEMY_DATABASE_URI = _env("DATABASE_URL")
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {
         "pool_pre_ping": True,   # drop dead connections instead of failing a request
@@ -125,23 +125,25 @@ class BaseConfig:
 
     # --- SmartQueue link (optional) ---
     # Empty URL turns the link off. A SmartQueue outage never blocks a visit.
-    SMARTQUEUE_URL = os.environ.get("SMARTQUEUE_URL", "").strip().rstrip("/")
-    SMARTQUEUE_API_KEY = os.environ.get("SMARTQUEUE_API_KEY", "")
+    SMARTQUEUE_URL = _env("SMARTQUEUE_URL").rstrip("/")
+    SMARTQUEUE_API_KEY = _env("SMARTQUEUE_API_KEY")
+    SMARTQUEUE_TIMEOUT_SECONDS = _env_int("SMARTQUEUE_TIMEOUT_SECONDS", 3)
+    SMARTQUEUE_MAX_ATTEMPTS = _env_int("SMARTQUEUE_MAX_ATTEMPTS", 2)
     # Key that SmartQueue sends to /api/integration (donor side). Empty = off.
-    INTEGRATION_API_KEY = os.environ.get("INTEGRATION_API_KEY", "dev-smartqueue-key")
+    INTEGRATION_API_KEY = _env("INTEGRATION_API_KEY", "dev-smartqueue-key")
 
     # --- Email (optional in development) ---
-    SMTP_HOST = os.environ.get("SMTP_HOST", "")
+    SMTP_HOST = _env("SMTP_HOST")
     SMTP_PORT = _env_int("SMTP_PORT", 587)
-    SMTP_USER = os.environ.get("SMTP_USER", "")
-    SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
-    SMTP_FROM = os.environ.get("SMTP_FROM", "no-reply@bloodconnect.local")
+    SMTP_USER = _env("SMTP_USER")
+    SMTP_PASSWORD = _env("SMTP_PASSWORD")
+    SMTP_FROM = _env("SMTP_FROM", "no-reply@bloodconnect.local")
     SMTP_USE_TLS = _env_flag("SMTP_USE_TLS", True)
 
     # --- Web push (optional; needs VAPID keys) ---
-    VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "")
-    VAPID_PRIVATE_KEY = _path_or_pem(os.environ.get("VAPID_PRIVATE_KEY", ""))
-    VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "mailto:admin@bloodconnect.local")
+    VAPID_PUBLIC_KEY = _env("VAPID_PUBLIC_KEY")
+    VAPID_PRIVATE_KEY = _path_or_pem(_env("VAPID_PRIVATE_KEY"))
+    VAPID_SUBJECT = _env("VAPID_SUBJECT", "mailto:admin@bloodconnect.local")
 
 
 class DevelopmentConfig(BaseConfig):
@@ -150,19 +152,30 @@ class DevelopmentConfig(BaseConfig):
 
 
 class TestingConfig(BaseConfig):
-    """Tests always run against their own database."""
+    """Tests always run against their own database.
+
+    Tests do not read the development or production SECRET_KEY or DATABASE_URL.
+    A dedicated TEST_DATABASE_URL is still required; create_app() refuses to
+    start when it is missing, or when its database name does not contain
+    'test'. This keeps a test run away from real data.
+    """
 
     ENV_NAME = "testing"
     TESTING = True
     DEBUG = False
-    # Filled in by create_app(); empty here so a missing value is a clear error
-    # at start-up instead of an accidental run against the development database.
-    SQLALCHEMY_DATABASE_URI = os.environ.get("TEST_DATABASE_URL", "")
+    # A fixed, non-secret value for tests only. Production validation rejects it.
+    SECRET_KEY = "bloodconnect-testing-only-secret-key-not-for-production-use"
+    SQLALCHEMY_DATABASE_URI = _env("TEST_DATABASE_URL")
     SESSION_COOKIE_SECURE = False
     RATELIMIT_ENABLED = False   # rate limits must not make tests flaky
-    # Tests never call a real SmartQueue app; integration tests stub the call.
+    # Tests never call a real external service; tests stub those calls.
     SMARTQUEUE_URL = ""
     SMARTQUEUE_API_KEY = ""
+    SMTP_HOST = ""
+    SMTP_USER = ""
+    SMTP_PASSWORD = ""
+    VAPID_PUBLIC_KEY = ""
+    VAPID_PRIVATE_KEY = ""
     INTEGRATION_API_KEY = "test-integration-key"
 
 
@@ -173,7 +186,7 @@ class ProductionConfig(BaseConfig):
     SESSION_COOKIE_SECURE = True   # HTTPS is mandatory in production
     PREFERRED_URL_SCHEME = "https"
     # Production must set the key explicitly; empty turns the SmartQueue donor API off.
-    INTEGRATION_API_KEY = os.environ.get("INTEGRATION_API_KEY", "")
+    INTEGRATION_API_KEY = _env("INTEGRATION_API_KEY")
 
 
 CONFIGS = {
