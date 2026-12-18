@@ -106,3 +106,22 @@ def test_visits_round_trip_and_cancel(app, api, hospital):
     )
     assert cancelled.status_code == 200
     assert cancelled.get_json()["visit"]["status"] == "CANCELLED"
+
+
+def test_integration_visit_accepts_a_chosen_time(app, api, hospital):
+    hospital_row = hospital()
+    api("post", "/api/integration/donors", json=donor_body(), headers=KEY)
+
+    created = api(
+        "post",
+        "/api/integration/donors/7/visits",
+        json={
+            "hospital_id": str(hospital_row.hospital_id),
+            "scheduled_at": "2026-06-05T10:00:00+05:30",
+        },
+        headers=KEY,
+    )
+    assert created.status_code == 201, created.get_data(as_text=True)
+    visit = created.get_json()["visit"]
+    assert visit["status"] == "SCHEDULED"
+    assert visit["scheduled_at"].startswith("2026-06-05T10:00")

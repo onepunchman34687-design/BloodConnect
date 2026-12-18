@@ -1,7 +1,7 @@
 """Donor endpoints: profile, consent, availability, history, responses."""
 
 import sqlalchemy as sa
-from flask import g, jsonify
+from flask import g, jsonify, request
 from flask_wtf.csrf import generate_csrf
 
 from ..common.clock import now as clock_now
@@ -196,8 +196,20 @@ def list_hospitals():
 @donor_bp.post("/hospitals/<uuid:hospital_id>/visits")
 def request_visit(hospital_id):
     profile = service.get_or_create_profile(g.user)
-    visit = service.create_visit(profile, hospital_id)
-    return jsonify(message="Request sent. The hospital will set a time.", visit=visit.to_dict()), 201
+    body = request.get_json(silent=True)
+    if body is not None and not isinstance(body, dict):
+        raise ApiError("Request body must be a JSON object.", 400, "invalid_body")
+    body = body or {}
+    visit = service.create_visit(
+        profile,
+        hospital_id,
+        scheduled_at=body.get("scheduled_at"),
+        notes=body.get("notes"),
+    )
+    return jsonify(
+        message="Donation appointment booked. The hospital can change the time or place if needed.",
+        visit=visit.to_dict(),
+    ), 201
 
 
 @donor_bp.get("/visits")

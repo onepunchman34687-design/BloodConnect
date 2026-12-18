@@ -521,11 +521,8 @@ def visits_for(profile: DonorProfile) -> list[DonationVisit]:
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def default_visit_slot(hospital: Hospital) -> tuple[datetime, str]:
-    """Default visit time and place: next day at 10:00 AM IST, at the blood bank."""
-    ist_now = clock_now().astimezone(IST)
-    day = (ist_now + timedelta(days=1)).date()
-    when = datetime(day.year, day.month, day.day, 10, 0, tzinfo=IST)
+def visit_place(hospital: Hospital) -> str:
+    """Where the donor should go inside the hospital blood bank."""
     parts = [part for part in (hospital.blood_bank_bed, hospital.blood_bank_room, hospital.blood_bank_floor) if part]
     if parts:
         place = ", ".join(parts)
@@ -535,14 +532,43 @@ def default_visit_slot(hospital: Hospital) -> tuple[datetime, str]:
         place = f"{hospital.name} blood bank"
     else:
         place = "Blood bank"
-    return when, place[:200]
+    return place[:200]
 
 
-def create_visit(profile: DonorProfile, hospital_id) -> DonationVisit:
+def parse_visit_time(value) -> datetime:
+    """Parse a donor-chosen date and time. Naive values are treated as UTC."""
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise ApiError(
+            "Choose a valid date and time.", 400, "invalid_input",
+            {"scheduled_at": "Choose a valid date and time."},
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def default_visit_slot(hospital: Hospital) -> tuple[datetime, str]:
+    """Default visit time and place: next day at 10:00 AM IST, at the blood bank."""
+    ist_now = clock_now().astimezone(IST)
+    day = (ist_now + timedelta(days=1)).date()
+    when = datetime(day.year, day.month, day.day, 10, 0, tzinfo=IST)
+    return when, visit_place(hospital)
+
+
+def create_visit(
+    profile: DonorProfile,
+    hospital_id,
+    scheduled_at=None,
+    notes=None,
+) -> DonationVisit:
     """A donor books an approved hospital for a blood donation visit.
 
-    The visit gets a default time and place at once (next day, 10:00 AM IST,
-    at the blood bank room). The hospital can change the time or place later.
+    The donor can choose a future date and time, like an appointment. When no
+    time is sent, the visit gets a default slot (next day, 10:00 AM IST). The
+    hospital can change the time or place later. BloodConnect never checks
+    medical eligibility; the hospital blood bank screens every donor.
     """
     from ..integrations import smartqueue
     from ..notifications.service import notify_donor, notify_user
@@ -560,6 +586,15 @@ def create_visit(profile: DonorProfile, hospital_id) -> DonationVisit:
     if hospital is None or hospital.status != HospitalStatus.APPROVED:
         raise ApiError("Hospital not found.", 404, "not_found")
 
+    chosen = None
+    if scheduled_at not in (None, ""):
+        chosen = parse_visit_time(scheduled_at)
+        if chosen <= clock_now():
+            raise ApiError(
+                "Choose a future date and time.", 400, "invalid_input",
+                {"scheduled_at": "Choose a future date and time."},
+            )
+
     existing = db.session.scalar(
         sa.select(DonationVisit).where(
             DonationVisit.donor_id == profile.id,
@@ -570,13 +605,18 @@ def create_visit(profile: DonorProfile, hospital_id) -> DonationVisit:
     if existing is not None:
         raise ApiError("You already asked this hospital.", 409, "duplicate_visit")
 
-    when, place = default_visit_slot(hospital)
+    if chosen is not None:
+        when, place = chosen, visit_place(hospital)
+    else:
+        when, place = default_visit_slot(hospital)
+    note_text = str(notes or "").strip()[:500] or None
     visit = DonationVisit(
         donor_id=profile.id,
         hospital_id=hospital.id,
         status=VisitStatus.SCHEDULED,
         scheduled_at=when,
         place=place,
+        notes=note_text,
     )
     db.session.add(visit)
     notify_user(
@@ -624,6 +664,9 @@ def cancel_visit(profile: DonorProfile, visit_id) -> DonationVisit:
         f"{profile.full_name or 'A donor'} cancelled the donation visit.",
     )
     db.session.commit()
+    from ..integrations import smartqueue
+
+    smartqueue.close_visit_token(visit, "skipped")
     return visit
 
 

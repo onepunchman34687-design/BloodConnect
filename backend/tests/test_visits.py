@@ -237,6 +237,76 @@ def test_cancelled_visit_skips_the_smartqueue_token(hospital, donor, app, monkey
     )
 
 
+def test_donor_books_an_appointment_at_a_chosen_time(hospital, donor):
+    donor_obj = donor()
+    hospital_row = hospital()
+
+    response = donor_obj.call(
+        "post",
+        f"/api/donor/hospitals/{hospital_row.hospital_id}/visits",
+        json={
+            "scheduled_at": "2026-06-05T11:15:00+05:30",
+            "notes": "Need wheelchair access",
+        },
+    )
+    assert response.status_code == 201, response.get_data(as_text=True)
+    visit = response.get_json()["visit"]
+    assert visit["status"] == "SCHEDULED"
+    assert visit["scheduled_at"].startswith("2026-06-05T11:15")
+    assert visit["place"]
+    assert visit["notes"] == "Need wheelchair access"
+
+    bodies = [
+        row["body"]
+        for row in donor_obj.call("get", "/api/notifications").get_json()["notifications"]
+    ]
+    assert any("05 Jun 2026, 11:15 AM" in body for body in bodies)
+
+
+def test_donor_booking_rejects_past_and_bad_times(hospital, donor):
+    donor_obj = donor()
+    hospital_row = hospital()
+    url = f"/api/donor/hospitals/{hospital_row.hospital_id}/visits"
+
+    past = donor_obj.call("post", url, json={"scheduled_at": "2026-05-31T10:00:00+05:30"})
+    assert past.status_code == 400
+
+    bad = donor_obj.call("post", url, json={"scheduled_at": "not-a-date"})
+    assert bad.status_code == 400
+
+    ok = donor_obj.call("post", url, json={"scheduled_at": "2026-06-05T10:00:00+05:30"})
+    assert ok.status_code == 201, ok.get_data(as_text=True)
+
+
+def test_donor_cancel_closes_the_smartqueue_token(hospital, donor, app, monkeypatch):
+    from app.integrations import smartqueue
+
+    calls = []
+
+    def fake_post(path, payload):
+        calls.append((path, payload))
+        return {"token": {"token_number": "T-0044"}}
+
+    monkeypatch.setitem(app.config, "SMARTQUEUE_URL", "http://smartqueue.test")
+    monkeypatch.setattr(smartqueue, "_post", fake_post)
+
+    donor_obj = donor()
+    hospital_row = hospital()
+    visit = donor_obj.call(
+        "post",
+        f"/api/donor/hospitals/{hospital_row.hospital_id}/visits",
+        json={"scheduled_at": "2026-06-05T10:00:00+05:30"},
+    ).get_json()["visit"]
+    assert visit["queue_token"] == "T-0044"
+
+    response = donor_obj.call("post", f"/api/donor/visits/{visit['id']}/cancel")
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert calls[-1] == (
+        f"/api/integration/tokens/{visit['id']}/status",
+        {"status": "skipped"},
+    )
+
+
 def test_visit_still_works_when_smartqueue_is_down(hospital, donor, app, monkeypatch):
     from app.integrations import smartqueue
 

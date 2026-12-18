@@ -151,9 +151,17 @@ def request_visit(ref):
     profile = _profile_for(ref)
     body = require_json_body()
     hospital_id = _uuid_or_404(body.get("hospital_id"), "Hospital")
-    visit = donor_service.create_visit(profile, hospital_id)
+    visit = donor_service.create_visit(
+        profile,
+        hospital_id,
+        scheduled_at=body.get("scheduled_at"),
+        notes=body.get("notes"),
+    )
     return (
-        jsonify(message="Request sent. The hospital will set a time.", visit=visit.to_dict()),
+        jsonify(
+            message="Donation appointment booked. The hospital can change the time or place if needed.",
+            visit=visit.to_dict(),
+        ),
         201,
     )
 

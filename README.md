@@ -285,10 +285,10 @@ donation visit gets a queue token the donor can show at the blood bank.
 
    The key must match `INTEGRATION_API_KEY` in SmartQueue.
 
-3. Restart the API. A hospital that sets the time for a visit now creates a
-   token in SmartQueue. The token number appears on the hospital and donor
+3. Restart the API. A donor booking (or a hospital that sets the time) creates
+   a token in SmartQueue. The token number appears on the hospital and donor
    visit cards ("Queue token T-0472"). Completing the visit marks the token
-   `completed`. Cancelling the visit marks it `skipped`.
+   `completed`. Cancelling the visit from either side marks it `skipped`.
 
 BloodConnect calls SmartQueue with a short timeout and bounded retries for
 temporary failures (timeouts, network errors, HTTP 429/5xx and invalid
@@ -304,9 +304,11 @@ turn the link off, leave `SMARTQUEUE_URL` empty (no key needed then).
 label and coordinates rounded to about 1 km), record donation history, grant
 or withdraw consent, switch availability and alerts, see incoming requests,
 accept, decline or withdraw, read the in-app inbox, see verified hospitals
-nearest first with distance, floor, room, bed and donation times, ask a
-hospital for a donation time, register for donation camps, read awareness
-content and browse the request map.
+nearest first with distance, floor, room, bed and donation times, book a
+donation appointment by choosing a hospital, a future date and time (with an
+optional note), cancel an open appointment, register for donation camps, read
+awareness content and browse the request map. The donor also sees the queue
+token when SmartQueue is on.
 
 **Hospital.** Save details and donation timing, upload a licence document,
 submit for review, see the review outcome, create a request with a requisition

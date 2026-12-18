@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { api, errorMessage } from '../api/client';
 import { Alert } from '../components/Alert';
 import { EmptyState } from '../components/EmptyState';
@@ -116,6 +117,8 @@ function RequestCard({
 }
 
 export function DonorHomePage() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [profile, setProfile] = useState<DonorProfile | null>(null);
   const [consent, setConsent] = useState<Consent | null>(null);
   const [form, setForm] = useState<ProfileForm>(formFrom(null));
@@ -135,7 +138,9 @@ export function DonorHomePage() {
   });
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(
+    () => (location.state as { notice?: string } | null)?.notice ?? '',
+  );
   const [busy, setBusy] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [pushState, setPushState] = useState<PushState>('unknown');
@@ -172,6 +177,13 @@ export function DonorHomePage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const state = location.state as { notice?: string } | null;
+    if (state?.notice) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.pathname, location.state, navigate]);
 
   useEffect(() => {
     if (!pushSupported()) {
@@ -354,16 +366,6 @@ export function DonorHomePage() {
       await disablePushAlerts();
       setPushState('off');
       setNotice('Browser alerts are off for this device.');
-    });
-  }
-
-  function askToDonate(hospitalId: string) {
-    void run(`visit-${hospitalId}`, async () => {
-      const response = await api.post<{ message: string }>(
-        `/api/donor/hospitals/${hospitalId}/visits`,
-      );
-      setNotice(response.data.message);
-      await load();
     });
   }
 
@@ -672,7 +674,7 @@ export function DonorHomePage() {
             <div className="card-head">
               <div>
                 <h2 className="text-base font-semibold text-ink-900">
-                  Nearby hospitals where you can donate
+                  Hospitals where you can donate
                 </h2>
                 <p className="mt-0.5 text-sm text-ink-500">
                   {hospitals.length} verified hospitals, nearest first. Check the donation time before you go.
@@ -735,8 +737,7 @@ export function DonorHomePage() {
                           <button
                             type="button"
                             className="btn-outline px-3 text-sm"
-                            disabled={!consentGranted || busy === `visit-${row.id}`}
-                            onClick={() => askToDonate(row.id)}
+                            onClick={() => navigate(`/donor/ask/${row.id}`)}
                           >
                             Ask to donate
                           </button>
@@ -746,7 +747,9 @@ export function DonorHomePage() {
                   ))}
                 </ul>
               )}
-              {!consentGranted ? <p className="hint">Accept the consent terms first.</p> : null}
+              <p className="hint">
+                Pick a hospital to enter your details and schedule your donation appointment.
+              </p>
             </div>
           </section>
 
@@ -755,7 +758,7 @@ export function DonorHomePage() {
               <div>
                 <h2 className="text-base font-semibold text-ink-900">Your donation visits</h2>
                 <p className="mt-0.5 text-sm text-ink-500">
-                  Times and places your hospital set for you.
+                  Appointments you booked or your hospital set for you.
                 </p>
               </div>
             </div>
@@ -764,7 +767,7 @@ export function DonorHomePage() {
                 <EmptyState
                   icon="consent"
                   title="No visit yet"
-                  hint="Pick a hospital above to ask for a donation time."
+                  hint="Choose a hospital above and select Ask to donate to schedule an appointment."
                 />
               ) : (
                 <ul className="space-y-3">

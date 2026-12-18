@@ -4,6 +4,7 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './context/AuthContext';
 import { HOME_BY_ROLE } from './lib/roles';
 import { AdminHomePage } from './pages/AdminHomePage';
+import { DonorAskPage } from './pages/DonorAskPage';
 import { DonorHomePage } from './pages/DonorHomePage';
 import { HospitalHomePage } from './pages/HospitalHomePage';
 import { HospitalRequestPage } from './pages/HospitalRequestPage';
@@ -57,6 +58,14 @@ export default function App() {
         element={
           <ProtectedRoute roles={['DONOR']}>
             <DonorHomePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/donor/ask/:hospitalId"
+        element={
+          <ProtectedRoute roles={['DONOR']}>
+            <DonorAskPage />
           </ProtectedRoute>
         }
       />
