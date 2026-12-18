@@ -225,6 +225,22 @@ def cancel_visit(visit_id):
     return jsonify(message="Visit cancelled.", visit=visit.to_dict())
 
 
+@donor_bp.get("/visits/<uuid:visit_id>/queue")
+def visit_queue(visit_id):
+    profile = service.get_or_create_profile(g.user)
+    visit = db.session.scalar(
+        sa.select(DonationVisit).where(
+            DonationVisit.id == visit_id, DonationVisit.donor_id == profile.id
+        )
+    )
+    if visit is None:
+        raise ApiError("Visit not found.", 404, "not_found")
+    from ..integrations import smartqueue
+
+    queue = smartqueue.get_visit_token(visit) if visit.queue_token else None
+    return jsonify(queue=queue)
+
+
 # --- Donation records (self-reported and hospital-verified) -------------------
 @donor_bp.get("/donation-records")
 def list_donation_records():

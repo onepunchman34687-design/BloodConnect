@@ -21,6 +21,7 @@ from ..models import (
     HospitalDocument,
     MobilisationRound,
     NotificationDelivery,
+    Role,
 )
 from ..models.enums import (
     BloodGroup,
@@ -48,6 +49,11 @@ CONTACT_VISIBLE_STATES = SLOT_STATES | {
 }
 
 
+def _contact_reveal_allowed() -> bool:
+    """Administrators run the hospital desk but never see donor contact details."""
+    return getattr(g.user, "role", None) != Role.ADMIN
+
+
 # --- Profile -----------------------------------------------------------------
 @hospital_bp.get("/profile")
 def get_profile():
@@ -73,6 +79,55 @@ def update_blood_stock():
     hospital = service.get_or_create_hospital(g.user)
     stock = service.set_stock(hospital, require_json_body())
     return jsonify(message="Blood availability saved.", stock=stock)
+
+
+@hospital_bp.get("/blood-stock/hospitals")
+def list_other_hospital_stock():
+    hospital = service.get_or_create_hospital(g.user)
+    return jsonify(hospitals=service.other_hospitals_stock(hospital))
+
+
+@hospital_bp.get("/blood-stock/requests")
+def list_stock_requests():
+    hospital = service.get_or_create_hospital(g.user)
+    return jsonify(
+        incoming=[row.to_dict() for row in service.incoming_stock_requests(hospital)],
+        outgoing=[row.to_dict() for row in service.outgoing_stock_requests(hospital)],
+    )
+
+
+@hospital_bp.post("/blood-stock/requests")
+def create_stock_request():
+    hospital = service.get_or_create_hospital(g.user)
+    row = service.create_stock_request(hospital, require_json_body())
+    return (
+        jsonify(
+            message="Blood request sent. The hospital will approve or reject it.",
+            request=row.to_dict(),
+        ),
+        201,
+    )
+
+
+@hospital_bp.post("/blood-stock/requests/<uuid:request_id>/approve")
+def approve_stock_request(request_id):
+    hospital = service.get_or_create_hospital(g.user)
+    row = service.approve_stock_request(hospital, request_id)
+    return jsonify(message="Blood request approved. Units moved.", request=row.to_dict())
+
+
+@hospital_bp.post("/blood-stock/requests/<uuid:request_id>/reject")
+def reject_stock_request(request_id):
+    hospital = service.get_or_create_hospital(g.user)
+    row = service.reject_stock_request(hospital, request_id)
+    return jsonify(message="Blood request rejected.", request=row.to_dict())
+
+
+@hospital_bp.post("/blood-stock/requests/<uuid:request_id>/cancel")
+def cancel_stock_request(request_id):
+    hospital = service.get_or_create_hospital(g.user)
+    row = service.cancel_stock_request(hospital, request_id)
+    return jsonify(message="Blood request cancelled.", request=row.to_dict())
 
 
 @hospital_bp.post("/documents")
@@ -277,7 +332,7 @@ def list_requests():
 def request_detail(request_id):
     hospital = service.get_or_create_hospital(g.user)
     req = request_service.load_hospital_request(request_id, hospital)
-    contact_visible = not req.is_final
+    contact_visible = not req.is_final and _contact_reveal_allowed()
 
     responses = db.session.scalars(
         sa.select(DonorResponse)
@@ -462,6 +517,12 @@ def _response_for(hospital: Hospital, req: BloodRequest, donor_id) -> DonorRespo
 
 @hospital_bp.post("/requests/<uuid:request_id>/donors/<uuid:donor_id>/contact")
 def reveal_contact(request_id, donor_id):
+    if not _contact_reveal_allowed():
+        raise ApiError(
+            "Administrator accounts cannot reveal donor contact details.",
+            403,
+            "forbidden",
+        )
     hospital = service.get_or_create_hospital(g.user)
     req = request_service.load_hospital_request(request_id, hospital)
     response = _response_for(hospital, req, donor_id)
@@ -626,6 +687,10 @@ def _hospital_visit(hospital: Hospital, visit_id) -> DonationVisit:
     return visit
 
 
+def _visit_payload(visit: DonationVisit) -> dict:
+    return visit.to_hospital_dict(reveal_contact=_contact_reveal_allowed())
+
+
 @hospital_bp.get("/visits")
 def list_visits():
     hospital = service.get_or_create_hospital(g.user)
@@ -634,7 +699,15 @@ def list_visits():
         .where(DonationVisit.hospital_id == hospital.id)
         .order_by(DonationVisit.created_at.desc())
     ).all()
-    return jsonify(visits=[row.to_hospital_dict() for row in rows])
+    return jsonify(visits=[_visit_payload(row) for row in rows])
+
+
+@hospital_bp.get("/visits/<uuid:visit_id>/queue")
+def visit_queue(visit_id):
+    hospital = service.get_or_create_hospital(g.user)
+    visit = _hospital_visit(hospital, visit_id)
+    queue = smartqueue.get_visit_token(visit) if visit.queue_token else None
+    return jsonify(queue=queue)
 
 
 def _visit_hospital() -> Hospital:
@@ -685,7 +758,7 @@ def schedule_visit(visit_id):
     if token_number:
         visit.queue_token = token_number
         db.session.commit()
-    return jsonify(message="Visit scheduled. The donor was told.", visit=visit.to_hospital_dict())
+    return jsonify(message="Visit scheduled. The donor was told.", visit=_visit_payload(visit))
 
 
 @hospital_bp.post("/visits/<uuid:visit_id>/complete")
@@ -718,7 +791,7 @@ def complete_visit(visit_id):
     )
     db.session.commit()
     smartqueue.close_visit_token(visit, "completed")
-    return jsonify(message="Visit completed.", visit=visit.to_hospital_dict())
+    return jsonify(message="Visit completed.", visit=_visit_payload(visit))
 
 
 @hospital_bp.post("/visits/<uuid:visit_id>/cancel")
@@ -733,7 +806,7 @@ def cancel_visit(visit_id):
     notify_donor(visit.donor_id, "Donation visit cancelled", "The hospital cancelled your donation visit.")
     db.session.commit()
     smartqueue.close_visit_token(visit, "skipped")
-    return jsonify(message="Visit cancelled.", visit=visit.to_hospital_dict())
+    return jsonify(message="Visit cancelled.", visit=_visit_payload(visit))
 
 
 # --- Donation camps ---------------------------------------------------------

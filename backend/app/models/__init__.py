@@ -13,7 +13,13 @@ from .community import AwarenessCampaign
 from .content import EducationalArticle
 from .donation import DonationRecord
 from .donor import ConsentRecord, DonorProfile
-from .hospital import Hospital, HospitalBloodStock, HospitalDocument, HospitalVerification
+from .hospital import (
+    BloodStockRequest,
+    Hospital,
+    HospitalBloodStock,
+    HospitalDocument,
+    HospitalVerification,
+)
 from .notification import Notification, NotificationDelivery, NotificationSubscription
 from .request import (
     BloodRequest,
@@ -29,6 +35,7 @@ from .visit import DonationVisit
 __all__ = [
     "AuditLog",
     "BloodRequest",
+    "BloodStockRequest",
     "ConsentRecord",
     "ContactAccessLog",
     "DonationRecord",

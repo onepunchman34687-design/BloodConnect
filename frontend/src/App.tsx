@@ -14,6 +14,7 @@ import { AwarenessPage } from './pages/AwarenessPage';
 import { CommunityPage } from './pages/CommunityPage';
 import { ComponentsPage } from './pages/ComponentsPage';
 import { HospitalCampsPage } from './pages/HospitalCampsPage';
+import { HospitalStockRequestPage } from './pages/HospitalStockRequestPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { RequestMapPage } from './pages/RequestMapPage';
@@ -25,6 +26,10 @@ function HomeRedirect() {
   if (!user) return <Navigate to="/login" replace />;
   return <Navigate to={HOME_BY_ROLE[user.role]} replace />;
 }
+
+// The administrator combines the hospital and supplier desk, so the hospital
+// pages accept both the hospital role and the administrator role.
+const HOSPITAL_ROLES = ['HOSPITAL', 'ADMIN'] as const;
 
 export default function App() {
   return (
@@ -40,7 +45,7 @@ export default function App() {
       <Route
         path="/hospital/camps"
         element={
-          <ProtectedRoute roles={['HOSPITAL']}>
+          <ProtectedRoute roles={[...HOSPITAL_ROLES]}>
             <HospitalCampsPage />
           </ProtectedRoute>
         }
@@ -72,15 +77,23 @@ export default function App() {
       <Route
         path="/hospital"
         element={
-          <ProtectedRoute roles={['HOSPITAL']}>
+          <ProtectedRoute roles={[...HOSPITAL_ROLES]}>
             <HospitalHomePage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/hospital/request-blood/:hospitalId"
+        element={
+          <ProtectedRoute roles={[...HOSPITAL_ROLES]}>
+            <HospitalStockRequestPage />
           </ProtectedRoute>
         }
       />
       <Route
         path="/hospital/requests/:id"
         element={
-          <ProtectedRoute roles={['HOSPITAL']}>
+          <ProtectedRoute roles={[...HOSPITAL_ROLES]}>
             <HospitalRequestPage />
           </ProtectedRoute>
         }

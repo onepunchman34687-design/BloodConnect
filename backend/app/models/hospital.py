@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
 
 from ..extensions import db
-from .enums import DocumentType, HospitalStatus, enum_column
+from .enums import DocumentType, HospitalStatus, StockRequestStatus, enum_column
 
 
 def utcnow() -> datetime:
@@ -187,3 +187,75 @@ class HospitalBloodStock(db.Model):
     updated_at = db.Column(
         db.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=utcnow
     )
+
+
+class BloodStockRequest(db.Model):
+    """A hospital asks another hospital's blood bank for units of a group.
+
+    A request starts PENDING. The supplying hospital must approve or reject it.
+    Approval moves the units between the recorded stock of the two hospitals.
+    """
+
+    __tablename__ = "blood_stock_requests"
+    __table_args__ = (
+        sa.Index("ix_stock_requests_supplier", "supplier_hospital_id", "created_at"),
+        sa.Index("ix_stock_requests_requester", "requester_hospital_id", "created_at"),
+        sa.CheckConstraint("units > 0", name="ck_blood_stock_request_units"),
+    )
+
+    id = db.Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    requester_hospital_id = db.Column(
+        UUID(as_uuid=True),
+        db.ForeignKey("hospitals.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    supplier_hospital_id = db.Column(
+        UUID(as_uuid=True),
+        db.ForeignKey("hospitals.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    blood_group = db.Column(db.String(4), nullable=False)
+    units = db.Column(db.Integer, nullable=False)
+    status = db.Column(
+        enum_column(StockRequestStatus, "blood_stock_request_status"),
+        nullable=False,
+        default=StockRequestStatus.PENDING,
+        server_default=StockRequestStatus.PENDING.value,
+    )
+    created_at = db.Column(
+        db.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+    )
+    responded_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    updated_at = db.Column(
+        db.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=utcnow
+    )
+
+    requester = db.relationship("Hospital", foreign_keys=[requester_hospital_id])
+    supplier = db.relationship("Hospital", foreign_keys=[supplier_hospital_id])
+
+    def to_dict(self) -> dict:
+        def _hospital(row, include_contact: bool) -> dict | None:
+            if row is None:
+                return None
+            data = {
+                "id": str(row.id),
+                "name": row.name,
+                "address": row.address,
+                "blood_bank_floor": row.blood_bank_floor,
+                "blood_bank_room": row.blood_bank_room,
+                "blood_bank_bed": row.blood_bank_bed,
+            }
+            if include_contact:
+                data["phone"] = row.phone
+            return data
+
+        return {
+            "id": str(self.id),
+            "status": self.status.value,
+            "blood_group": self.blood_group,
+            "units": self.units,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "responded_at": self.responded_at.isoformat() if self.responded_at else None,
+            "requester": _hospital(self.requester, include_contact=True),
+            "supplier": _hospital(self.supplier, include_contact=True),
+        }

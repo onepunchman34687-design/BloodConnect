@@ -110,6 +110,59 @@ def _post(path: str, payload: dict) -> dict | None:
     return None
 
 
+def _get(path: str) -> dict | None:
+    """Best-effort GET with one short attempt. Logs never include payloads."""
+    cfg = current_app.config
+    base = (cfg.get("SMARTQUEUE_URL") or "").strip().rstrip("/")
+    if not base:
+        return None
+    api_key = (cfg.get("SMARTQUEUE_API_KEY") or "").strip()
+    if not api_key:
+        log.warning("SmartQueue skipped: SMARTQUEUE_API_KEY is not configured")
+        return None
+    try:
+        timeout = int(cfg.get("SMARTQUEUE_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
+    except (TypeError, ValueError):
+        timeout = DEFAULT_TIMEOUT_SECONDS
+    timeout = max(1, min(timeout, 10))
+    request = Request(
+        base + path,
+        headers={"Accept": "application/json", "X-API-Key": api_key},
+        method="GET",
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            raw = response.read(_MAX_RESPONSE_BYTES)
+        data = json.loads(raw or b"{}")
+        if not isinstance(data, dict):
+            log.warning("SmartQueue request %s returned an invalid response", path)
+            return None
+        return data
+    except Exception as exc:  # noqa: BLE001 - queue status must never block the page
+        reason = getattr(exc, "reason", None)
+        log.warning("SmartQueue request %s failed (%s)", path, type(reason or exc).__name__)
+        return None
+
+
+def get_visit_token(visit) -> dict | None:
+    """Read live token status and queue position for a visit (best effort)."""
+    if not visit.queue_token:
+        return None
+    response = _get(f"/api/integration/tokens/{visit.id}")
+    if not isinstance(response, dict):
+        return None
+    token = response.get("token")
+    if not isinstance(token, dict):
+        return None
+    status = token.get("status")
+    position = token.get("queue_position")
+    return {
+        "token_number": visit.queue_token,
+        "status": status if isinstance(status, str) else None,
+        "queue_position": position if isinstance(position, int) else None,
+    }
+
+
 def create_visit_token(visit, hospital) -> str | None:
     """Ask SmartQueue for a token for a scheduled visit.
 

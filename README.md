@@ -263,6 +263,18 @@ sample licence PDF, so an approved hospital never shows an empty document
 list. Run it again and it skips the accounts that already exist, and it adds a
 licence to any seeded hospital that has none.
 
+To try the blood-request flow, add two approved demo hospitals with sample
+stock in one command:
+
+```bash
+flask seed-demo-hospitals --password 'DemoHospital#2026'
+```
+
+It creates `demo.hospital@bloodconnect.local` (requester) and
+`demo.supplier@bloodconnect.local` (supplier). The requester starts with 1 unit
+of O+; the supplier starts with O+ 12, A+ 5 and B+ 3. If the accounts already
+exist, the command keeps them and fills any missing stock rows.
+
 ## SmartQueue link (blood bank queue tokens)
 
 SmartQueue is a small Flask app in the folder `SmartQueue` beside this one. It
@@ -287,8 +299,10 @@ donation visit gets a queue token the donor can show at the blood bank.
 
 3. Restart the API. A donor booking (or a hospital that sets the time) creates
    a token in SmartQueue. The token number appears on the hospital and donor
-   visit cards ("Queue token T-0472"). Completing the visit marks the token
-   `completed`. Cancelling the visit from either side marks it `skipped`.
+   visit cards ("Queue token T-0472"). The cards also read the live token state
+   and show a short label such as "Waiting · Position 3" or "Now called".
+   Completing the visit marks the token `completed`. Cancelling the visit from
+   either side marks it `skipped`.
 
 BloodConnect calls SmartQueue with a short timeout and bounded retries for
 temporary failures (timeouts, network errors, HTTP 429/5xx and invalid
@@ -306,9 +320,10 @@ or withdraw consent, switch availability and alerts, see incoming requests,
 accept, decline or withdraw, read the in-app inbox, see verified hospitals
 nearest first with distance, floor, room, bed and donation times, book a
 donation appointment by choosing a hospital, a future date and time (with an
-optional note), cancel an open appointment, register for donation camps, read
-awareness content and browse the request map. The donor also sees the queue
-token when SmartQueue is on.
+optional note), add a booked appointment to their phone calendar (`.ics`
+file), cancel an open appointment, register for donation camps, add a camp to
+their calendar, read awareness content and browse the request map. The donor
+also sees the queue token and its live state when SmartQueue is on.
 
 **Hospital.** Save details and donation timing, upload a licence document,
 submit for review, see the review outcome, create a request with a requisition
@@ -316,12 +331,24 @@ slip, start a mobilisation round, adjust the acceptance target before the
 first wave, see accepting donors, open a donor's contact (this is logged),
 record arrival, completion or no-show, cancel a request, mark it fulfilled, see
 the blood group and the donor availability of each patient, set the time and
-place for a donor's donation visit, and create or cancel donation camps.
+place for a donor's donation visit, create or cancel donation camps, update
+their own blood availability, see other approved hospitals' blood availability,
+and request blood units from them. A blood group chip with units opens the
+request page with that group already selected. A request stays pending until
+the supplying hospital approves or rejects it. The requesting hospital can
+cancel its own request while it is pending. Approval moves the units between
+the two recorded stock figures; rejection and cancellation change no stock.
+Request lists can be filtered by status (All, Pending, Approved, Rejected,
+Cancelled).
 
 **Administrator.** Review hospitals, open their documents, approve, reject or
 suspend them, watch the request overview without donor contact details, manage
 awareness articles and campaigns, moderate donation camps, and read the audit
-trail and matching state.
+trail and matching state. The administrator also combines the hospital and
+supplier desk in one account: open the hospital workspace to set its blood
+availability, see other approved hospitals' stock, request blood from them,
+and approve or reject incoming requests. Its hospital record is created
+approved with the name "Administrator".
 
 A request that reaches its acceptance target stops alerting. If a donor
 withdraws later, the same round sends a new wave to new donors: same round id,

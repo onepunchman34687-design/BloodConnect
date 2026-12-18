@@ -94,13 +94,13 @@ class DonationVisit(db.Model):
             },
         }
 
-    def to_hospital_dict(self) -> dict:
+    def to_hospital_dict(self, reveal_contact: bool = True) -> dict:
         donor = self.donor
         return {
             **self.to_dict(),
             "donor": {
-                "full_name": donor.full_name if donor else None,
-                "phone": donor.phone if donor else None,
+                "full_name": donor.full_name if donor and reveal_contact else None,
+                "phone": donor.phone if donor and reveal_contact else None,
                 "blood_group": (
                     donor.blood_group.value if donor and donor.blood_group else None
                 ),

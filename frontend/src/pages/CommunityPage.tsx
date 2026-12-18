@@ -16,6 +16,7 @@ import {
   REPORTING_GUIDANCE,
 } from '../content/community';
 import { useAuth } from '../context/AuthContext';
+import { downloadCampCalendar } from '../lib/calendar';
 import { formatDateTime } from '../lib/format';
 import type {
   Camp,
@@ -330,27 +331,38 @@ export function CommunityPage() {
                     {camp.hospital?.name ? (
                       <p className="mt-1 text-xs text-ink-500">By {camp.hospital.name}</p>
                     ) : null}
-                    {user?.role === 'DONOR' ? (
-                      <div className="mt-3">
-                        {camp.registered ? (
+                    {(camp.starts_at && camp.status !== 'CANCELLED') || user?.role === 'DONOR' ? (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {camp.starts_at && camp.status !== 'CANCELLED' ? (
                           <button
                             type="button"
-                            className="btn-ghost"
-                            disabled={busy === camp.id}
-                            onClick={() => cancel(camp.id)}
+                            className="btn-outline px-3 text-sm"
+                            onClick={() => downloadCampCalendar(camp)}
                           >
-                            Cancel registration
+                            Add to calendar
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn-primary"
-                            disabled={busy === camp.id || camp.status !== 'UPCOMING'}
-                            onClick={() => register(camp.id)}
-                          >
-                            Register
-                          </button>
-                        )}
+                        ) : null}
+                        {user?.role === 'DONOR' ? (
+                          camp.registered ? (
+                            <button
+                              type="button"
+                              className="btn-ghost px-3 text-sm"
+                              disabled={busy === camp.id}
+                              onClick={() => cancel(camp.id)}
+                            >
+                              Cancel registration
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-primary px-3 text-sm"
+                              disabled={busy === camp.id || camp.status !== 'UPCOMING'}
+                              onClick={() => register(camp.id)}
+                            >
+                              Register
+                            </button>
+                          )
+                        ) : null}
                       </div>
                     ) : null}
                   </li>

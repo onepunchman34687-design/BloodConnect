@@ -134,9 +134,14 @@ export function AdminHomePage() {
         title="Administration"
         subtitle="Verify hospitals, watch requests and read the audit trail. Donor contact details never appear here."
         actions={
-          <Link to="/admin/community" className="btn-outline px-3 text-sm">
-            Community
-          </Link>
+          <div className="flex items-center gap-2">
+            <Link to="/hospital" className="btn-primary px-3 text-sm">
+              Hospital workspace
+            </Link>
+            <Link to="/admin/community" className="btn-outline px-3 text-sm">
+              Community
+            </Link>
+          </div>
         }
       />
 

@@ -52,11 +52,12 @@ def login_required(view):
     return wrapper
 
 
-def blueprint_role_guard(blueprint, role: Role) -> None:
+def blueprint_role_guard(blueprint, *roles: Role) -> None:
     """Protect every route of a blueprint with one login and role check.
 
     Used by the donor, hospital and administrator blueprints, so a new route in
-    those files can never be added without the check.
+    those files can never be added without the check. Pass more than one role
+    when the area is shared (the hospital workspace also serves administrators).
     """
 
     @blueprint.before_request
@@ -64,7 +65,7 @@ def blueprint_role_guard(blueprint, role: Role) -> None:
         user = g.get("user")
         if user is None:
             raise ApiError("Please log in to continue.", 401, "not_authenticated")
-        if user.role != role:
+        if user.role not in roles:
             raise ApiError("You do not have permission to do that.", 403, "forbidden")
 
 

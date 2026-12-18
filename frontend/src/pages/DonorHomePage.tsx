@@ -21,6 +21,7 @@ import {
   visitLabel,
   visitTone,
 } from '../lib/format';
+import { downloadVisitCalendar } from '../lib/calendar';
 import {
   currentPushSubscription,
   disablePushAlerts,
@@ -37,7 +38,22 @@ import {
   type DonorRequest,
   type DonationRecord,
   type DonationRecordStats,
+  type QueueStatus,
 } from '../lib/types';
+
+function queueStatusText(queue: QueueStatus): string {
+  const status = (queue.status ?? '').toLowerCase();
+  const labels: Record<string, string> = {
+    active: 'Waiting',
+    called: 'Now called',
+    completed: 'Completed',
+    skipped: 'Skipped',
+    cancelled: 'Cancelled',
+  };
+  const parts = [labels[status] ?? (queue.status ?? '')];
+  if (queue.queue_position != null) parts.push(`Position ${queue.queue_position}`);
+  return parts.filter(Boolean).join(' · ');
+}
 
 type PushState = 'unknown' | 'on' | 'off' | 'blocked' | 'unsupported';
 
@@ -128,6 +144,7 @@ export function DonorHomePage() {
   const [history, setHistory] = useState<DonorRequest[]>([]);
   const [hospitals, setHospitals] = useState<DonorHospital[]>([]);
   const [visits, setVisits] = useState<DonationVisit[]>([]);
+  const [queueInfo, setQueueInfo] = useState<Record<string, QueueStatus>>({});
   const [donationRecords, setDonationRecords] = useState<DonationRecord[]>([]);
   const [donationStats, setDonationStats] = useState<DonationRecordStats | null>(null);
   const [recordForm, setRecordForm] = useState({
@@ -165,6 +182,30 @@ export function DonorHomePage() {
       setHistory(requestsResponse.data.history);
       setHospitals(hospitalsResponse.data.hospitals);
       setVisits(visitsResponse.data.visits);
+      void Promise.all(
+        visitsResponse.data.visits
+          .filter(
+            (visit) =>
+              visit.queue_token &&
+              (visit.status === 'REQUESTED' || visit.status === 'SCHEDULED'),
+          )
+          .map(async (visit) => {
+            try {
+              const response = await api.get<{ queue: QueueStatus | null }>(
+                `/api/donor/visits/${visit.id}/queue`,
+              );
+              return [visit.id, response.data.queue] as const;
+            } catch {
+              return [visit.id, null] as const;
+            }
+          }),
+      ).then((entries) => {
+        const next: Record<string, QueueStatus> = {};
+        for (const [id, queue] of entries) {
+          if (queue) next[id] = queue;
+        }
+        setQueueInfo(next);
+      });
       setDonationRecords(recordsResponse.data.records);
       setDonationStats(recordsResponse.data.stats);
     } catch (err) {
@@ -789,17 +830,35 @@ export function DonorHomePage() {
                       {visit.queue_token ? (
                         <p className="mt-1 text-xs font-medium text-emerald-700">
                           Queue token {visit.queue_token} · show this at the blood bank
+                          {queueInfo[visit.id] && queueStatusText(queueInfo[visit.id])
+                            ? ` · ${queueStatusText(queueInfo[visit.id])}`
+                            : ''}
                         </p>
                       ) : null}
-                      {visit.status === 'REQUESTED' || visit.status === 'SCHEDULED' ? (
-                        <button
-                          type="button"
-                          className="btn-ghost mt-2 px-3 text-sm"
-                          disabled={busy === `visit-${visit.id}`}
-                          onClick={() => cancelVisit(visit.id)}
-                        >
-                          Cancel visit
-                        </button>
+                      {visit.scheduled_at ||
+                      visit.status === 'REQUESTED' ||
+                      visit.status === 'SCHEDULED' ? (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {visit.scheduled_at ? (
+                            <button
+                              type="button"
+                              className="btn-outline px-3 text-sm"
+                              onClick={() => downloadVisitCalendar(visit)}
+                            >
+                              Add to calendar
+                            </button>
+                          ) : null}
+                          {visit.status === 'REQUESTED' || visit.status === 'SCHEDULED' ? (
+                            <button
+                              type="button"
+                              className="btn-ghost px-3 text-sm"
+                              disabled={busy === `visit-${visit.id}`}
+                              onClick={() => cancelVisit(visit.id)}
+                            >
+                              Cancel visit
+                            </button>
+                          ) : null}
+                        </div>
                       ) : null}
                     </li>
                   ))}

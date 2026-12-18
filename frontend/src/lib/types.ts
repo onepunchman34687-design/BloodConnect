@@ -383,6 +383,46 @@ export type MapRequest = {
   link: string;
 };
 
+export type StockRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+
+export type QueueStatus = {
+  token_number: string | null;
+  status: string | null;
+  queue_position: number | null;
+};
+
+export type StockRequestHospital = {
+  id: string;
+  name: string | null;
+  address: string | null;
+  phone: string | null;
+  blood_bank_floor: string | null;
+  blood_bank_room: string | null;
+  blood_bank_bed: string | null;
+};
+
+export type BloodStockRequest = {
+  id: string;
+  status: StockRequestStatus;
+  blood_group: string;
+  units: number;
+  created_at: string | null;
+  responded_at: string | null;
+  requester: StockRequestHospital | null;
+  supplier: StockRequestHospital | null;
+};
+
+export type OtherHospitalStock = {
+  id: string;
+  name: string | null;
+  address: string | null;
+  phone: string | null;
+  blood_bank_floor: string | null;
+  blood_bank_room: string | null;
+  blood_bank_bed: string | null;
+  stock: Record<string, number>;
+};
+
 export type NotificationRow = {
   id: string;
   request_id: string | null;

@@ -6,6 +6,7 @@ random names in a private folder and every download is authorised.
 
 import re
 from datetime import datetime, timezone
+from uuid import UUID
 
 import sqlalchemy as sa
 
@@ -16,8 +17,8 @@ from ..common.geo import round_coordinates
 from ..common.storage import delete_document, sanitize_original_name, save_document
 from ..common.validation import validate_email
 from ..extensions import db
-from ..models import Hospital, HospitalBloodStock, HospitalDocument
-from ..models.enums import BloodGroup, DocumentType, HospitalStatus
+from ..models import BloodStockRequest, Hospital, HospitalBloodStock, HospitalDocument, Role
+from ..models.enums import BloodGroup, DocumentType, HospitalStatus, StockRequestStatus
 
 PHONE_RE = re.compile(r"^\+?[0-9][0-9 -]{6,18}$")
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -139,6 +140,13 @@ def get_or_create_hospital(user) -> Hospital:
     hospital = db.session.scalar(sa.select(Hospital).where(Hospital.user_id == user.id))
     if hospital is None:
         hospital = Hospital(user_id=user.id, contact_email=user.email)
+        if getattr(user, "role", None) == Role.ADMIN:
+            # The administrator combines the hospital and supplier desk in one
+            # account, so its hospital record opens approved right away.
+            hospital.name = "Administrator"
+            hospital.status = HospitalStatus.APPROVED
+            hospital.submitted_at = clock_now()
+            hospital.reviewed_at = clock_now()
         db.session.add(hospital)
         db.session.commit()
     return hospital
@@ -268,6 +276,238 @@ def set_stock(hospital: Hospital, data: dict) -> dict:
             row.units = units
     db.session.commit()
     return stock_for(hospital)
+
+
+def _parse_stock_group(value) -> str:
+    group = str(value or "").strip()
+    if group not in STOCK_ORDER:
+        raise ApiError(
+            "Choose a blood group.", 400, "invalid_input",
+            {"blood_group": "Choose a blood group."},
+        )
+    return group
+
+
+def _parse_stock_units(value) -> int:
+    if isinstance(value, bool):
+        units = 0
+    else:
+        try:
+            units = int(str(value).strip())
+        except (TypeError, ValueError):
+            units = 0
+    if units < 1 or units > 999:
+        raise ApiError(
+            "Enter 1 to 999 units.", 400, "invalid_input",
+            {"units": "Enter 1 to 999 units."},
+        )
+    return units
+
+
+def other_hospitals_stock(hospital: Hospital) -> list[dict]:
+    """Approved hospitals other than this one, with their blood availability."""
+    rows = db.session.scalars(
+        sa.select(Hospital)
+        .where(Hospital.status == HospitalStatus.APPROVED, Hospital.id != hospital.id)
+        .order_by(Hospital.name)
+    ).all()
+    return [
+        {
+            "id": str(row.id),
+            "name": row.name,
+            "address": row.address,
+            "phone": row.phone,
+            "blood_bank_floor": row.blood_bank_floor,
+            "blood_bank_room": row.blood_bank_room,
+            "blood_bank_bed": row.blood_bank_bed,
+            "stock": stock_for(row),
+        }
+        for row in rows
+    ]
+
+
+def _stock_row(hospital_id, group: str, lock: bool = False):
+    query = sa.select(HospitalBloodStock).where(
+        HospitalBloodStock.hospital_id == hospital_id,
+        HospitalBloodStock.blood_group == group,
+    )
+    if lock:
+        query = query.with_for_update()
+    return db.session.scalar(query)
+
+
+def create_stock_request(hospital: Hospital, data: dict) -> BloodStockRequest:
+    """A hospital asks another approved hospital for blood units (always PENDING)."""
+    from ..notifications.service import notify_user
+
+    if hospital.status != HospitalStatus.APPROVED:
+        raise ApiError(
+            "Only an approved hospital can request blood.", 403, "hospital_not_approved"
+        )
+    try:
+        supplier_id = UUID(str(data.get("supplier_hospital_id") or ""))
+    except (TypeError, ValueError):
+        raise ApiError("Hospital not found.", 404, "not_found") from None
+    supplier = db.session.get(Hospital, supplier_id)
+    if supplier is None or supplier.status != HospitalStatus.APPROVED:
+        raise ApiError("Hospital not found.", 404, "not_found")
+    if supplier.id == hospital.id:
+        raise ApiError("Choose another hospital.", 400, "self_request")
+
+    group = _parse_stock_group(data.get("blood_group"))
+    units = _parse_stock_units(data.get("units"))
+    available = stock_for(supplier).get(group, 0)
+    if units > available:
+        raise ApiError(
+            f"Only {available} unit(s) of {group} are available.",
+            400,
+            "insufficient_stock",
+            {"units": f"Only {available} unit(s) available."},
+        )
+
+    request = BloodStockRequest(
+        requester_hospital_id=hospital.id,
+        supplier_hospital_id=supplier.id,
+        blood_group=group,
+        units=units,
+        status=StockRequestStatus.PENDING,
+    )
+    db.session.add(request)
+    notify_user(
+        supplier.user_id,
+        "Blood request received",
+        f"{hospital.name or 'A hospital'} requested {units} unit(s) of {group} from your blood bank.",
+    )
+    db.session.commit()
+    return request
+
+
+def incoming_stock_requests(hospital: Hospital) -> list[BloodStockRequest]:
+    return db.session.scalars(
+        sa.select(BloodStockRequest)
+        .where(BloodStockRequest.supplier_hospital_id == hospital.id)
+        .order_by(BloodStockRequest.created_at.desc())
+    ).all()
+
+
+def outgoing_stock_requests(hospital: Hospital) -> list[BloodStockRequest]:
+    return db.session.scalars(
+        sa.select(BloodStockRequest)
+        .where(BloodStockRequest.requester_hospital_id == hospital.id)
+        .order_by(BloodStockRequest.created_at.desc())
+    ).all()
+
+
+def _supplier_request(hospital: Hospital, request_id) -> BloodStockRequest:
+    request = db.session.scalar(
+        sa.select(BloodStockRequest)
+        .where(
+            BloodStockRequest.id == request_id,
+            BloodStockRequest.supplier_hospital_id == hospital.id,
+        )
+        .with_for_update()
+    )
+    if request is None:
+        raise ApiError("Request not found.", 404, "not_found")
+    if request.status != StockRequestStatus.PENDING:
+        raise ApiError("This request is already closed.", 409, "request_closed")
+    return request
+
+
+def approve_stock_request(hospital: Hospital, request_id) -> BloodStockRequest:
+    from ..notifications.service import notify_user
+
+    if hospital.status != HospitalStatus.APPROVED:
+        raise ApiError(
+            "Only an approved hospital can approve blood requests.", 403, "hospital_not_approved"
+        )
+    request = _supplier_request(hospital, request_id)
+
+    supplier_stock = _stock_row(hospital.id, request.blood_group, lock=True)
+    available = supplier_stock.units if supplier_stock else 0
+    if available < request.units:
+        raise ApiError(
+            f"Only {available} unit(s) of {request.blood_group} are available now.",
+            409,
+            "insufficient_stock",
+            {"units": f"Only {available} unit(s) available."},
+        )
+    supplier_stock.units = available - request.units
+
+    requester_stock = _stock_row(request.requester_hospital_id, request.blood_group, lock=True)
+    if requester_stock is None:
+        db.session.add(
+            HospitalBloodStock(
+                hospital_id=request.requester_hospital_id,
+                blood_group=request.blood_group,
+                units=request.units,
+            )
+        )
+    else:
+        requester_stock.units = requester_stock.units + request.units
+
+    request.status = StockRequestStatus.APPROVED
+    request.responded_at = clock_now()
+    requester = db.session.get(Hospital, request.requester_hospital_id)
+    if requester is not None and requester.user_id:
+        notify_user(
+            requester.user_id,
+            "Blood request approved",
+            f"{hospital.name or 'The hospital'} approved {request.units} unit(s) of {request.blood_group}.",
+        )
+    db.session.commit()
+    return request
+
+
+def reject_stock_request(hospital: Hospital, request_id) -> BloodStockRequest:
+    from ..notifications.service import notify_user
+
+    if hospital.status != HospitalStatus.APPROVED:
+        raise ApiError(
+            "Only an approved hospital can reject blood requests.", 403, "hospital_not_approved"
+        )
+    request = _supplier_request(hospital, request_id)
+    request.status = StockRequestStatus.REJECTED
+    request.responded_at = clock_now()
+    requester = db.session.get(Hospital, request.requester_hospital_id)
+    if requester is not None and requester.user_id:
+        notify_user(
+            requester.user_id,
+            "Blood request rejected",
+            f"{hospital.name or 'The hospital'} rejected your request for {request.units} unit(s) of {request.blood_group}.",
+        )
+    db.session.commit()
+    return request
+
+
+def cancel_stock_request(hospital: Hospital, request_id) -> BloodStockRequest:
+    """The requesting hospital withdraws its own pending request."""
+    from ..notifications.service import notify_user
+
+    request = db.session.scalar(
+        sa.select(BloodStockRequest)
+        .where(
+            BloodStockRequest.id == request_id,
+            BloodStockRequest.requester_hospital_id == hospital.id,
+        )
+        .with_for_update()
+    )
+    if request is None:
+        raise ApiError("Request not found.", 404, "not_found")
+    if request.status != StockRequestStatus.PENDING:
+        raise ApiError("This request is already closed.", 409, "request_closed")
+
+    request.status = StockRequestStatus.CANCELLED
+    request.responded_at = clock_now()
+    supplier = db.session.get(Hospital, request.supplier_hospital_id)
+    if supplier is not None and supplier.user_id:
+        notify_user(
+            supplier.user_id,
+            "Blood request cancelled",
+            f"{hospital.name or 'A hospital'} cancelled its request for {request.units} unit(s) of {request.blood_group}.",
+        )
+    db.session.commit()
+    return request
 
 
 def documents(hospital: Hospital) -> list[HospitalDocument]:

@@ -308,6 +308,93 @@ def register_cli(app) -> None:
             "The password is the one you typed."
         )
 
+    @app.cli.command("seed-demo-hospitals")
+    @click.password_option(
+        "--password",
+        prompt="Password for the demo hospital accounts (hidden)",
+        confirmation_prompt=True,
+    )
+    def seed_demo_hospitals(password: str) -> None:
+        """Create requester and supplier demo hospitals with sample stock."""
+        from .common.validation import validate_email, validate_password
+        from .hospital.service import STOCK_ORDER
+        from .models import Hospital, HospitalBloodStock
+        from .models.enums import HospitalStatus
+
+        try:
+            validate_password(password)
+        except ApiError as err:
+            raise click.ClickException(err.message) from None
+
+        demo_rows = [
+            (
+                "Demo Requester Hospital",
+                "demo.hospital@bloodconnect.local",
+                "12 MG Road, Bengaluru 560001",
+                {"O+": 1, "A+": 0, "B+": 0, "AB+": 0},
+            ),
+            (
+                "Demo Supplier Hospital",
+                "demo.supplier@bloodconnect.local",
+                "12 MG Road, Bengaluru 560001",
+                {"O+": 12, "A+": 5, "B+": 3, "AB+": 0},
+            ),
+        ]
+        created = 0
+        for name, email, address, sample_stock in demo_rows:
+            email = validate_email(email)
+            user = _find_user_by_email(email)
+            if user is None:
+                user = User(email=email, role=Role.HOSPITAL, status=UserStatus.ACTIVE)
+                user.set_password(password)
+                db.session.add(user)
+                db.session.flush()
+            hospital = db.session.scalar(
+                db.select(Hospital).where(Hospital.user_id == user.id)
+            )
+            if hospital is None:
+                hospital = Hospital(
+                    user_id=user.id,
+                    name=name,
+                    address=address,
+                    phone="+91 80 1234 5678",
+                    contact_email="bloodbank@example.org",
+                    representative_name="Demo Officer",
+                    latitude=12.96,
+                    longitude=77.59,
+                    arrival_instructions="Ask for the blood bank.",
+                    status=HospitalStatus.APPROVED,
+                    submitted_at=db.func.now(),
+                    reviewed_at=db.func.now(),
+                )
+                db.session.add(hospital)
+                db.session.flush()
+                created += 1
+
+            existing = {
+                row.blood_group
+                for row in db.session.scalars(
+                    db.select(HospitalBloodStock).where(
+                        HospitalBloodStock.hospital_id == hospital.id
+                    )
+                ).all()
+            }
+            for group in STOCK_ORDER:
+                if group not in existing:
+                    db.session.add(
+                        HospitalBloodStock(
+                            hospital_id=hospital.id,
+                            blood_group=group,
+                            units=sample_stock.get(group, 0),
+                        )
+                    )
+
+        db.session.commit()
+        click.echo(
+            f"Created {created} demo hospital account(s). "
+            "The password is the one you typed."
+        )
+
     @app.cli.command("seed-awareness")
     def seed_awareness() -> None:
         """Insert starter educational content."""

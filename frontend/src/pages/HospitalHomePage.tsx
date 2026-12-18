@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { api, errorMessage } from '../api/client';
 import { Alert } from '../components/Alert';
 import { EmptyState } from '../components/EmptyState';
@@ -27,8 +27,12 @@ import {
 import {
   BLOOD_GROUPS,
   type BloodRequest,
+  type BloodStockRequest,
   type DonationVisit,
   type Hospital,
+  type OtherHospitalStock,
+  type QueueStatus,
+  type StockRequestStatus,
 } from '../lib/types';
 
 type ProfileForm = {
@@ -49,6 +53,42 @@ type ProfileForm = {
 };
 
 const STOCK_GROUPS = ['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'] as const;
+
+type StockFilter = 'ALL' | StockRequestStatus;
+const STOCK_FILTERS: { value: StockFilter; label: string }[] = [
+  { value: 'ALL', label: 'All' },
+  { value: 'PENDING', label: 'Pending' },
+  { value: 'APPROVED', label: 'Approved' },
+  { value: 'REJECTED', label: 'Rejected' },
+  { value: 'CANCELLED', label: 'Cancelled' },
+];
+
+function stockStatusLabel(status: StockRequestStatus): string {
+  if (status === 'PENDING') return 'Pending';
+  if (status === 'APPROVED') return 'Approved';
+  if (status === 'REJECTED') return 'Rejected';
+  return 'Cancelled';
+}
+
+function stockStatusTone(status: StockRequestStatus): 'amber' | 'green' | 'slate' {
+  if (status === 'APPROVED') return 'green';
+  if (status === 'PENDING') return 'amber';
+  return 'slate';
+}
+
+function queueStatusText(queue: QueueStatus): string {
+  const status = (queue.status ?? '').toLowerCase();
+  const labels: Record<string, string> = {
+    active: 'Waiting',
+    called: 'Now called',
+    completed: 'Completed',
+    skipped: 'Skipped',
+    cancelled: 'Cancelled',
+  };
+  const parts = [labels[status] ?? (queue.status ?? '')];
+  if (queue.queue_position != null) parts.push(`Position ${queue.queue_position}`);
+  return parts.filter(Boolean).join(' · ');
+}
 
 function formFrom(hospital: Hospital | null): ProfileForm {
   return {
@@ -87,12 +127,14 @@ function statusToneFor(status: Hospital['status']) {
 function VisitRow({
   visit,
   busy,
+  queue,
   onSchedule,
   onComplete,
   onCancel,
 }: {
   visit: DonationVisit;
   busy: string;
+  queue?: QueueStatus;
   onSchedule: (id: string, when: string, place: string) => void;
   onComplete: (id: string) => void;
   onCancel: (id: string) => void;
@@ -132,6 +174,7 @@ function VisitRow({
       {visit.queue_token ? (
         <p className="mt-1 text-xs font-medium text-emerald-700">
           Queue token {visit.queue_token}
+          {queue && queueStatusText(queue) ? ` · ${queueStatusText(queue)}` : ''}
         </p>
       ) : null}
       {isOpen ? (
@@ -193,15 +236,25 @@ function VisitRow({
 }
 
 export function HospitalHomePage() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [hospital, setHospital] = useState<Hospital | null>(null);
   const [canCreate, setCanCreate] = useState(false);
   const [form, setForm] = useState<ProfileForm>(formFrom(null));
   const [requests, setRequests] = useState<BloodRequest[]>([]);
   const [visits, setVisits] = useState<DonationVisit[]>([]);
   const [stock, setStock] = useState<Record<string, number>>({});
+  const [otherHospitals, setOtherHospitals] = useState<OtherHospitalStock[]>([]);
+  const [incomingStock, setIncomingStock] = useState<BloodStockRequest[]>([]);
+  const [outgoingStock, setOutgoingStock] = useState<BloodStockRequest[]>([]);
+  const [incomingFilter, setIncomingFilter] = useState<StockFilter>('ALL');
+  const [outgoingFilter, setOutgoingFilter] = useState<StockFilter>('ALL');
+  const [queueInfo, setQueueInfo] = useState<Record<string, QueueStatus>>({});
   const [file, setFile] = useState<File | null>(null);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(
+    () => (location.state as { notice?: string } | null)?.notice ?? '',
+  );
   const [busy, setBusy] = useState('');
   const [loaded, setLoaded] = useState(false);
 
@@ -218,18 +271,56 @@ export function HospitalHomePage() {
 
   const load = useCallback(async () => {
     try {
-      const [profileResponse, requestsResponse, visitsResponse, stockResponse] = await Promise.all([
+      const [
+        profileResponse,
+        requestsResponse,
+        visitsResponse,
+        stockResponse,
+        otherHospitalsResponse,
+        stockRequestsResponse,
+      ] = await Promise.all([
         api.get<{ hospital: Hospital; can_create_requests: boolean }>('/api/hospital/profile'),
         api.get<{ requests: BloodRequest[] }>('/api/hospital/requests'),
         api.get<{ visits: DonationVisit[] }>('/api/hospital/visits'),
         api.get<{ stock: Record<string, number> }>('/api/hospital/blood-stock'),
+        api.get<{ hospitals: OtherHospitalStock[] }>('/api/hospital/blood-stock/hospitals'),
+        api.get<{ incoming: BloodStockRequest[]; outgoing: BloodStockRequest[] }>(
+          '/api/hospital/blood-stock/requests',
+        ),
       ]);
       setHospital(profileResponse.data.hospital);
       setCanCreate(profileResponse.data.can_create_requests);
       setForm(formFrom(profileResponse.data.hospital));
       setRequests(requestsResponse.data.requests);
       setVisits(visitsResponse.data.visits);
+      void Promise.all(
+        visitsResponse.data.visits
+          .filter(
+            (visit) =>
+              visit.queue_token &&
+              (visit.status === 'REQUESTED' || visit.status === 'SCHEDULED'),
+          )
+          .map(async (visit) => {
+            try {
+              const response = await api.get<{ queue: QueueStatus | null }>(
+                `/api/hospital/visits/${visit.id}/queue`,
+              );
+              return [visit.id, response.data.queue] as const;
+            } catch {
+              return [visit.id, null] as const;
+            }
+          }),
+      ).then((entries) => {
+        const next: Record<string, QueueStatus> = {};
+        for (const [id, queue] of entries) {
+          if (queue) next[id] = queue;
+        }
+        setQueueInfo(next);
+      });
       setStock(stockResponse.data.stock);
+      setOtherHospitals(otherHospitalsResponse.data.hospitals);
+      setIncomingStock(stockRequestsResponse.data.incoming);
+      setOutgoingStock(stockRequestsResponse.data.outgoing);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -240,6 +331,13 @@ export function HospitalHomePage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const state = location.state as { notice?: string } | null;
+    if (state?.notice) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.pathname, location.state, navigate]);
 
   async function run(label: string, action: () => Promise<void>) {
     setBusy(label);
@@ -285,6 +383,36 @@ export function HospitalHomePage() {
       for (const group of STOCK_GROUPS) payload[group] = Number(stock[group] ?? 0);
       await api.put('/api/hospital/blood-stock', { stock: payload });
       setNotice('Blood availability saved.');
+      await load();
+    });
+  }
+
+  function approveStockRequest(requestId: string) {
+    void run(`approve-${requestId}`, async () => {
+      const response = await api.post<{ message: string }>(
+        `/api/hospital/blood-stock/requests/${requestId}/approve`,
+      );
+      setNotice(response.data.message);
+      await load();
+    });
+  }
+
+  function rejectStockRequest(requestId: string) {
+    void run(`reject-${requestId}`, async () => {
+      const response = await api.post<{ message: string }>(
+        `/api/hospital/blood-stock/requests/${requestId}/reject`,
+      );
+      setNotice(response.data.message);
+      await load();
+    });
+  }
+
+  function cancelStockRequest(requestId: string) {
+    void run(`cancel-${requestId}`, async () => {
+      const response = await api.post<{ message: string }>(
+        `/api/hospital/blood-stock/requests/${requestId}/cancel`,
+      );
+      setNotice(response.data.message);
       await load();
     });
   }
@@ -377,6 +505,12 @@ export function HospitalHomePage() {
   const openRequests = requests.filter((row) =>
     ['OPEN', 'ALERTING', 'PARTIALLY_ACCEPTED'].includes(row.status),
   ).length;
+  const filteredIncoming = incomingStock.filter(
+    (row) => incomingFilter === 'ALL' || row.status === incomingFilter,
+  );
+  const filteredOutgoing = outgoingStock.filter(
+    (row) => outgoingFilter === 'ALL' || row.status === outgoingFilter,
+  );
 
   if (!loaded) {
     return (
@@ -704,6 +838,268 @@ export function HospitalHomePage() {
           <section className="card">
             <div className="card-head">
               <div>
+                <h2 className="text-base font-semibold text-ink-900">Blood requests</h2>
+                <p className="mt-0.5 text-sm text-ink-500">
+                  Incoming requests need your approve or reject. Nothing is approved automatically.
+                </p>
+              </div>
+            </div>
+            <div className="card-body space-y-5">
+              <div>
+                <p className="eyebrow">Incoming requests for your blood bank</p>
+                {incomingStock.length === 0 ? (
+                  <p className="mt-2 text-sm text-ink-500">
+                    No hospital has requested blood from you yet.
+                  </p>
+                ) : (
+                  <>
+                    <div
+                      className="mt-2 flex flex-wrap gap-1.5"
+                      role="group"
+                      aria-label="Filter incoming requests"
+                    >
+                      {STOCK_FILTERS.map((filter) => (
+                        <button
+                          key={filter.value}
+                          type="button"
+                          aria-pressed={incomingFilter === filter.value}
+                          className={
+                            incomingFilter === filter.value
+                              ? 'rounded-lg bg-brand-600 px-2.5 py-1 text-xs font-semibold text-white'
+                              : 'rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-ink-600 hover:bg-slate-200'
+                          }
+                          onClick={() => setIncomingFilter(filter.value)}
+                        >
+                          {filter.label}
+                        </button>
+                      ))}
+                    </div>
+                    {filteredIncoming.length === 0 ? (
+                      <p className="mt-2 text-sm text-ink-500">
+                        No incoming requests match this filter.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-3">
+                        {filteredIncoming.map((row) => (
+                          <li key={row.id} className="rounded-xl border border-slate-200 p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-semibold text-ink-900">
+                                  {row.requester?.name ?? 'Hospital'}
+                                </p>
+                                <p className="mt-0.5 text-xs text-ink-500">
+                                  Requests {row.units} unit{row.units === 1 ? '' : 's'} of{' '}
+                                  {row.blood_group} · {formatDateTime(row.created_at)}
+                                </p>
+                                {row.requester?.phone ? (
+                                  <p className="mt-0.5 text-xs text-ink-500">
+                                    Phone: {row.requester.phone}
+                                  </p>
+                                ) : null}
+                              </div>
+                              <StatusBadge tone={stockStatusTone(row.status)}>
+                                {stockStatusLabel(row.status)}
+                              </StatusBadge>
+                            </div>
+                            {row.status === 'PENDING' ? (
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  className="btn-primary px-3 text-sm"
+                                  disabled={busy === `approve-${row.id}`}
+                                  onClick={() => approveStockRequest(row.id)}
+                                >
+                                  {busy === `approve-${row.id}` ? 'Approving…' : 'Approve'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-outline px-3 text-sm"
+                                  disabled={busy === `reject-${row.id}`}
+                                  onClick={() => rejectStockRequest(row.id)}
+                                >
+                                  {busy === `reject-${row.id}` ? 'Rejecting…' : 'Reject'}
+                                </button>
+                              </div>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+              <div className="border-t border-slate-100 pt-4">
+                <p className="eyebrow">Your requests to other hospitals</p>
+                {outgoingStock.length === 0 ? (
+                  <p className="mt-2 text-sm text-ink-500">
+                    You have not requested blood from another hospital yet.
+                  </p>
+                ) : (
+                  <>
+                    <div
+                      className="mt-2 flex flex-wrap gap-1.5"
+                      role="group"
+                      aria-label="Filter your requests"
+                    >
+                      {STOCK_FILTERS.map((filter) => (
+                        <button
+                          key={filter.value}
+                          type="button"
+                          aria-pressed={outgoingFilter === filter.value}
+                          className={
+                            outgoingFilter === filter.value
+                              ? 'rounded-lg bg-brand-600 px-2.5 py-1 text-xs font-semibold text-white'
+                              : 'rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-ink-600 hover:bg-slate-200'
+                          }
+                          onClick={() => setOutgoingFilter(filter.value)}
+                        >
+                          {filter.label}
+                        </button>
+                      ))}
+                    </div>
+                    {filteredOutgoing.length === 0 ? (
+                      <p className="mt-2 text-sm text-ink-500">
+                        No outgoing requests match this filter.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-3">
+                        {filteredOutgoing.map((row) => (
+                          <li key={row.id} className="rounded-xl border border-slate-200 p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-semibold text-ink-900">
+                                  {row.supplier?.name ?? 'Hospital'}
+                                </p>
+                                <p className="mt-0.5 text-xs text-ink-500">
+                                  {row.units} unit{row.units === 1 ? '' : 's'} of {row.blood_group} ·
+                                  asked {formatDateTime(row.created_at)}
+                                </p>
+                              </div>
+                              <StatusBadge tone={stockStatusTone(row.status)}>
+                                {stockStatusLabel(row.status)}
+                              </StatusBadge>
+                            </div>
+                            {row.status === 'PENDING' ? (
+                              <div className="mt-3 flex flex-wrap gap-2">
+                                <button
+                                  type="button"
+                                  className="btn-outline px-3 text-sm"
+                                  disabled={busy === `cancel-${row.id}`}
+                                  onClick={() => cancelStockRequest(row.id)}
+                                >
+                                  {busy === `cancel-${row.id}` ? 'Cancelling…' : 'Cancel request'}
+                                </button>
+                              </div>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <div>
+                <h2 className="text-base font-semibold text-ink-900">
+                  Blood availability in other hospitals
+                </h2>
+                <p className="mt-0.5 text-sm text-ink-500">
+                  Approved hospitals and their recorded stock. Request blood and wait for the
+                  hospital to approve or reject it.
+                </p>
+              </div>
+            </div>
+            <div className="card-body space-y-3">
+              {otherHospitals.length === 0 ? (
+                <EmptyState
+                  icon="building"
+                  title="No other hospital is listed"
+                  hint="Other approved hospitals appear here with their blood availability."
+                />
+              ) : (
+                <ul className="space-y-2 sm:max-h-[560px] sm:overflow-y-auto sm:pr-1">
+                  {otherHospitals.map((row) => (
+                    <li key={row.id} className="rounded-xl border border-slate-200 p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-ink-900">{row.name}</p>
+                          {row.address ? (
+                            <p className="text-xs text-ink-500">{row.address}</p>
+                          ) : null}
+                          {row.blood_bank_floor || row.blood_bank_room || row.blood_bank_bed ? (
+                            <p className="mt-1 text-xs text-ink-600">
+                              {[row.blood_bank_floor, row.blood_bank_room, row.blood_bank_bed]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </p>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-outline px-3 text-sm"
+                          disabled={!canCreate}
+                          onClick={() => navigate(`/hospital/request-blood/${row.id}`)}
+                        >
+                          Request blood
+                        </button>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {STOCK_GROUPS.map((group) => {
+                          const units = row.stock[group] ?? 0;
+                          if (units > 0 && canCreate) {
+                            return (
+                              <button
+                                key={group}
+                                type="button"
+                                title={`Request ${group} from ${row.name}`}
+                                aria-label={`Request ${group} from ${row.name}`}
+                                className="rounded-lg bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 ring-1 ring-transparent transition hover:bg-emerald-100 hover:ring-emerald-300"
+                                onClick={() =>
+                                  navigate(
+                                    `/hospital/request-blood/${row.id}?group=${encodeURIComponent(group)}`,
+                                  )
+                                }
+                              >
+                                {group} {units}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span
+                              key={group}
+                              className={`rounded-lg px-2 py-1 text-xs font-medium ${
+                                units > 0
+                                  ? 'bg-emerald-50 text-emerald-800'
+                                  : 'bg-slate-100 text-ink-500'
+                              }`}
+                            >
+                              {group} {units}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      {canCreate ? (
+                        <p className="mt-1.5 text-xs text-ink-500">
+                          Select a blood group with units to request it directly.
+                        </p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {!canCreate ? (
+                <p className="hint">Only an approved hospital can request blood.</p>
+              ) : null}
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <div>
                 <h2 className="text-base font-semibold text-ink-900">Licence document</h2>
                 <p className="mt-0.5 text-sm text-ink-500">
                   PDF, PNG or JPG, up to 5 MB. Stored privately.
@@ -989,6 +1385,7 @@ export function HospitalHomePage() {
                       key={visit.id}
                       visit={visit}
                       busy={busy}
+                      queue={queueInfo[visit.id]}
                       onSchedule={scheduleVisit}
                       onComplete={completeVisit}
                       onCancel={cancelVisit}
